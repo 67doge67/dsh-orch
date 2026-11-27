@@ -28,7 +28,32 @@
       let react = null
       try { react = require('react') } catch (e) { /* 没有也能跑 */ }
 
-      const PANEL_URL = 'http://127.0.0.1:8765/'
+      // 面板地址（2026-11-28 改）：
+//
+// 原来写死 8765，但 orch_panel.py 在端口被占时会自动 +1，
+// 于是前端显示「服务好像没起来」，其实它在 8766 跑着。
+//
+// 现在：先试 8765，不通就往后再试几个。
+// 探测是异步的，所以先给一个「默认值」，探测成功后更新。
+let PANEL_URL = 'http://127.0.0.1:8765/'
+const PANEL_PORT_CANDIDATES = [8765, 8766, 8767, 8768, 8769]
+
+async function discoverPanelUrl() {
+  for (const p of PANEL_PORT_CANDIDATES) {
+    const u = 'http://127.0.0.1:' + p + '/'
+    try {
+      const r = await fetch(u + 'api/status', {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(1200),
+      })
+      if (r.ok) {
+        PANEL_URL = u
+        return u
+      }
+    } catch (e) { /* 这个端口没有，试下一个 */ }
+  }
+  return null
+}
       const FAB_ID = 'orch-fab'
       const DRAWER_ID = 'orch-drawer'
       const POS_KEY = 'dsh.orch.fab.position.v1'
@@ -203,7 +228,23 @@
         if (old) old.remove()
         const f = document.createElement('iframe')
         f.title = '编排面板'
-        f.src = PANEL_URL + '?t=' + Date.now()
+        // 先探测实际端口，再加载（2026-11-28）：
+  //   面板可能不在 8765（被占时会 +1），所以不能直接塞写死的地址。
+  discoverPanelUrl().then((found) => {
+    if (!found) {
+      // 一个端口都没探到 → 显示提示
+      const hint = document.getElementById('orch-panel-hint')
+      if (hint) {
+        hint.style.display = 'block'
+        hint.innerHTML = '<div>编排面板服务好像没起来（试过 '
+          + PANEL_PORT_CANDIDATES.join(' / ') + ' 这几个端口）。</div>'
+          + '<div style="margin-top:6px;font-size:12px;opacity:.75">'
+          + '起面板：<code>python python/orch_panel.py</code></div>'
+      }
+      return
+    }
+    f.src = PANEL_URL + '?t=' + Date.now()
+  })
         f.style.opacity = '0'
         f.addEventListener('load', () => {
           f.style.opacity = '1'
@@ -248,7 +289,10 @@
         const hint = document.createElement('div')
         hint.className = 'err'
         hint.innerHTML = [
-          '<div>编排面板服务好像没起来（<code>' + PANEL_URL + '</code>）。</div>',
+          '<div>编排面板服务好像没起来（试过 ' + PANEL_PORT_CANDIDATES.join(' / ')
+        + ' 这几个端口）。</div>',
+        '<div style="margin-top:6px;font-size:12px;opacity:.75">'
+        + '起面板：<code>python python/orch_panel.py</code></div>',
           '<div>在终端跑这个就能起来：</div>',
           '<span class="cmd">python orch_setup.py</span>',
           '<div>起好之后点上面的「刷新」。</div>',

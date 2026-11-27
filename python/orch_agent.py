@@ -369,8 +369,11 @@ INLINE_CODE_PATTERNS = [
     (r'^node(\.exe)?\s+(?:--?[A-Za-z-]+\s+)*(?:-e|--eval)\b', 'node -e（内联代码）'),
     (r'^(bash|sh|zsh)(\.exe)?\s+(?:-[A-Za-z]+\s+)*-c\b', 'shell -c（内联命令）'),
     (r'^cmd(\.exe)?\s+(?:/[A-Za-z]\s+)*/c\b', 'cmd /c（内联命令）'),
-    (r'^powershell(\.exe)?\b.*-(c|C)ommand\b', 'powershell -Command（内联命令）'),
-    (r'^pwsh(\.exe)?\b.*-(c|C)ommand\b', 'pwsh -Command（内联命令）'),
+    # -Command 和它的缩写 -c / -C 都要拦（2026-11-28 补：
+    #   原来只匹配全称，`powershell -c "..."` 直接放行 —— 这是 Windows 上最常用的内联写法）
+    # `\b` 保证 -c 不会吞掉 -count / -Compress 之类的别的参数
+    (r'^powershell(\.exe)?\b.*-(c|C(?:ommand)?)\b', 'powershell -Command（内联命令）'),
+    (r'^pwsh(\.exe)?\b.*-(c|C(?:ommand)?)\b', 'pwsh -Command（内联命令）'),
     (r'^perl\s+(?:-[A-Za-z]+\s+)*-e\b', 'perl -e（内联代码）'),
     (r'^ruby\s+(?:-[A-Za-z]+\s+)*-e\b', 'ruby -e（内联代码）'),
 ]

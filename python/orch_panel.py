@@ -1574,6 +1574,16 @@ def main():
         print('ERR 端口都被占了（试了 %d..%d）' % (a.port, a.port + 11))
         return 1
 
+    # 把实际端口写出来（2026-11-28 加）：
+    #   8765 被占时会自动往后找，前端就不能写死 8765。
+    #   写一个文件，给 orch_setup / orch_doctor / 用户自己看。
+    try:
+        import orch_config as _cfg2
+        _port_file = os.path.join(_cfg2.DSH_HOME, 'orch-panel.port')
+        io.open(_port_file, 'w', encoding='utf-8').write(str(port))
+    except Exception:
+        pass
+
     url = 'http://127.0.0.1:%d/' % port
     print('=' * 66)
     print(' 编排面板已启动')

@@ -1,0 +1,398 @@
+# -*- coding: utf-8 -*-
+r"""orch_live.py —— 真实验证：插件装上了、工具能注册
+
+这是 orch_doctor 的 --live 部分，单独一个文件（因为它做的事和静态检查不同）。
+
+为什么需要它（2026-11-28，另一个 AI 审计发现的致命问题）：
+    三套自检全是「自己给自己发合格证」：
+      · contract.test 用假 ctx 调 register —— 不检查 output 字段
+      · orch_doctor 用正则扫源码数名字 —— 不启动 DSH
+      · e2e_deliver 用 fake LLM —— 走的是 python 管道
+    结果：三套全绿，装进 DSH 后**一个工具都没有**（三个工具漏了 output，DSH throw）。
+
+它验什么（三层）：
+    ① 安装链路：profile 的 node_modules 里有 junction + dsh.profile.bundles 里有登记
+       （只做 junction 不写 bundles = 插件不加载，这是我漏过的第二个坑）
+    ② 模块真能加载：用 Node import 这个插件，跑 apply()，断言 11 个工具都注册成功
+       —— 这一层能抓住「output 字段缺失」这类注册期错误
+    ③ 每个工具的 output 合法（DSH 强制要求 schema + render）
+
+它不验什么（诚实说明）：
+    ✗ 不启动整个 DSH（会干扰正在用的会话）
+    ✗ 所以「DSH 真的把工具挂出来了」这件事，最终还是要在 GUI 里问一句
+      「列出你能用的 orch 工具」才算数。
+
+用法：
+    python orch_live.py            完整三层
+    python orch_live.py --install  验之前先装（一步到位）
+    python orch_live.py --json     机器读
+
+退出码：0 全过 / 1 有失败 / 2 跑不起来
+"""
+
+import argparse
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+
+sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PKG_NAME = 'dsh-orch'
+INDEX_JS = os.path.join(HERE, 'lib', 'index.js')
+
+EXPECTED_TOOLS = 11
+
+results = []
+
+
+def add(name, ok, detail='', fix=''):
+    results.append({'name': name, 'ok': bool(ok), 'detail': detail, 'fix': fix})
+
+
+def head(t):
+    print()
+    print('─' * 74)
+    print(' ' + t)
+    print('─' * 74)
+
+
+def find_node():
+    """找 node 可执行。"""
+    for cand in ('node', 'node.exe'):
+        try:
+            r = subprocess.run([cand, '--version'], capture_output=True, timeout=10)
+            if r.returncode == 0:
+                return cand
+        except Exception:
+            pass
+    # 从 DSH 的 runtime 目录找
+    import glob
+    pats = [
+        os.path.expanduser('~/.dsh/dsh-runtimes/*/dependencies/node/bin/node.exe'),
+        os.path.expanduser('~/.dsh/dsh-runtimes/*/dependencies/node/bin/node'),
+    ]
+    for pat in pats:
+        for p in glob.glob(pat):
+            return p
+    return None
+
+
+def get_dsh_home():
+    return os.environ.get('DSH_HOME') or os.path.join(os.path.expanduser('~'), '.dsh')
+
+
+# ============================================================
+# ① 安装链路
+# ============================================================
+def check_install(dsh):
+    head('① 安装链路（junction + bundles 两个都要）')
+
+    pdir = os.path.join(dsh, 'profiles')
+    if not os.path.isdir(pdir):
+        add('DSH profiles 存在', False, pdir)
+        return []
+
+    profiles = [p for p in os.listdir(pdir)
+                if os.path.isdir(os.path.join(pdir, p)) and not p.startswith('.')]
+
+    installed = []
+    for prof in profiles:
+        prof_dir = os.path.join(pdir, prof)
+        link = os.path.join(prof_dir, 'node_modules', PKG_NAME)
+
+        if not os.path.exists(link):
+            continue
+
+        # ①-a junction
+        try:
+            same = os.path.samefile(link, HERE)
+        except Exception:
+            same = False
+        add('%s: junction 指向本插件' % prof, same,
+            '指向别处' if not same else '',
+            '重装：python orch_setup.py --install --profile %s' % prof)
+
+        # ①-b bundles
+        pj = os.path.join(prof_dir, 'package.json')
+        in_bundles = False
+        if os.path.exists(pj):
+            try:
+                d = json.loads(io.open(pj, encoding='utf-8').read())
+                bundles = ((d.get('dsh') or {}).get('profile') or {}).get('bundles') or []
+                in_bundles = PKG_NAME in bundles
+            except Exception:
+                pass
+        add('%s: dsh.profile.bundles 里有登记' % prof, in_bundles,
+            '' if in_bundles else '只做 junction 不写 bundles = 插件不加载',
+            '重装：python orch_setup.py --install --profile %s' % prof)
+
+        installed.append(prof)
+
+    if not installed:
+        add('至少装到一个 profile', False, '一个都没装',
+            'python orch_setup.py --install')
+
+    return installed
+
+
+# ============================================================
+# ② 模块真能加载 + 工具都注册
+# ============================================================
+def check_module_load():
+    head('② 模块真能加载（跑 apply，看 11 个工具是否都注册成功）')
+
+    node = find_node()
+    if not node:
+        add('找到 node', False, 'PATH 和 DSH runtime 里都没有',
+            '装 Node.js，或者从 DSH 的 runtime 目录手动指定')
+        return
+
+    add('找到 node', True, node)
+
+    # 生成测试脚本：真实 import + 假 ctx + 断言
+    test_js = r'''
+import { pathToFileURL } from 'node:url'
+
+const INDEX = %s
+const EXPECTED = %d
+
+const url = pathToFileURL(INDEX).href
+
+try {
+  const mod = await import(url)
+  const plugin = mod.default || mod
+
+  if (typeof plugin.apply !== 'function') {
+    console.log(JSON.stringify({
+      ok: false,
+      stage: 'import',
+      error: '插件没有导出 apply(ctx)',
+    }))
+    process.exit(0)
+  }
+
+  const tools = []
+  const ctx = {
+    tools: { register: (def) => { tools.push(def) } },
+    inject: (deps, cb) => cb(ctx),
+    effect() {}, on() {},
+    logger: { info(){}, warn(){}, error(){}, debug(){} },
+    config: {},
+  }
+
+  try {
+    plugin.apply(ctx)
+  } catch (e) {
+    console.log(JSON.stringify({
+      ok: false,
+      stage: 'apply',
+      error: String(e && e.message || e),
+      toolCount: tools.length,
+    }))
+    process.exit(0)
+  }
+
+  // 检查每个工具
+  const problems = []
+  for (const t of tools) {
+    if (!t.output) {
+      problems.push(t.name + ': 没有 output（DSH 会拒绝注册）')
+    } else if (typeof t.output.render !== 'function') {
+      problems.push(t.name + ': output.render 不是函数')
+    }
+    if (typeof t.execute !== 'function') {
+      problems.push(t.name + ': 没有 execute')
+    }
+  }
+
+  console.log(JSON.stringify({
+    ok: problems.length === 0 && tools.length === EXPECTED,
+    stage: 'done',
+    toolCount: tools.length,
+    expected: EXPECTED,
+    names: tools.map(t => t.name),
+    problems,
+  }))
+} catch (e) {
+  console.log(JSON.stringify({
+    ok: false,
+    stage: 'import',
+    error: String(e && e.message || e),
+  }))
+}
+''' % (json.dumps(INDEX_JS.replace('\\', '/')), EXPECTED_TOOLS)
+
+    tmp = os.path.join(HERE, '.live-test.mjs')
+    try:
+        io.open(tmp, 'w', encoding='utf-8').write(test_js)
+        r = subprocess.run([node, tmp], capture_output=True, timeout=120)
+        out = (r.stdout or b'').decode('utf-8', 'replace').strip()
+        err = (r.stderr or b'').decode('utf-8', 'replace').strip()
+
+        # 取最后一行 JSON
+        lines = [l for l in out.split('\n') if l.strip()]
+        data = None
+        for l in reversed(lines):
+            try:
+                data = json.loads(l)
+                break
+            except Exception:
+                continue
+
+        if data is None:
+            add('模块能加载', False,
+                'node 没有输出 JSON。stderr: ' + err[:150],
+                '手工跑：node ' + tmp)
+            return
+
+        if data.get('stage') == 'import':
+            add('模块能 import', False, data.get('error', '')[:200],
+                '看 lib/index.js 语法，或跑 node --check')
+            return
+        add('模块能 import', True)
+
+        if data.get('stage') == 'apply':
+            add('apply() 能跑通', False, data.get('error', '')[:300],
+                '这是注册阶段就失败了 —— 修好之前，工具在 DSH 里一个都不会出现')
+            return
+        add('apply() 能跑通', True)
+
+        n = data.get('toolCount', 0)
+        add('注册了 %d 个工具（期望 %d）' % (n, EXPECTED_TOOLS),
+            n == EXPECTED_TOOLS,
+            '实际 %d 个' % n if n != EXPECTED_TOOLS else '')
+
+        probs = data.get('problems') or []
+        if probs:
+            add('每个工具都有合法 output 且能执行', False,
+                '; '.join(probs[:4]), '缺 output 会让 DSH throw，全部回滚')
+        else:
+            add('每个工具都有合法 output 且能执行', True)
+
+        names = data.get('names') or []
+        if names:
+            print()
+            print('  注册成功的工具：')
+            for i in range(0, len(names), 3):
+                print('    ' + '  '.join(x.ljust(16) for x in names[i:i+3]))
+
+    finally:
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+
+
+# ============================================================
+# ③ boot.log 有没有相关错误
+# ============================================================
+def check_boot_log(dsh):
+    head('③ 最近启动日志里有没有 dsh-orch 的错误')
+
+    log_candidates = []
+    for root, dirs, files in os.walk(dsh):
+        dirs[:] = [d for d in dirs if d not in ('node_modules', '.git')]
+        for f in files:
+            if f in ('boot.log', 'main.log') or f.endswith('.boot.log'):
+                log_candidates.append(os.path.join(root, f))
+
+    if not log_candidates:
+        add('找到启动日志', True, '没有日志文件（正常，或还没启动过）')
+        return
+
+    hits = []
+    for p in log_candidates[:5]:
+        try:
+            t = io.open(p, encoding='utf-8', errors='replace').read()
+        except Exception:
+            continue
+        for line in t.split('\n'):
+            if 'dsh-orch' in line and ('error' in line.lower()
+                                       or 'fail' in line.lower()
+                                       or 'throw' in line.lower()):
+                hits.append('%s: %s' % (os.path.basename(p), line.strip()[:100]))
+
+    add('启动日志里没有 dsh-orch 的错误', not hits,
+        '; '.join(hits[:3]) if hits else '日志里没有 dsh-orch 相关错误')
+
+
+# ============================================================
+# 主流程
+# ============================================================
+def main():
+    ap = argparse.ArgumentParser(
+        description='dsh-orch 真实验证（装上了吗、工具能注册吗）')
+    ap.add_argument('--install', action='store_true',
+                    help='验之前先跑 orch_setup.py --install')
+    ap.add_argument('--json', action='store_true', help='机器读')
+    a = ap.parse_args()
+
+    if not a.json:
+        print('=' * 74)
+        print(' dsh-orch 真实验证（--live）')
+        print('=' * 74)
+        print('  位置: %s' % HERE)
+
+    dsh = get_dsh_home()
+
+    if a.install:
+        if not a.json:
+            print()
+            print('  先安装…')
+        setup = os.path.join(HERE, 'orch_setup.py')
+        r = subprocess.run([sys.executable, '-u', setup, '--install'],
+                           capture_output=True, timeout=180)
+        if r.returncode != 0:
+            print('  安装失败，先修安装：')
+            print((r.stdout or b'').decode('utf-8', 'replace')[-800:])
+            return 1
+
+    profiles = check_install(dsh)
+    check_module_load()
+    check_boot_log(dsh)
+
+    # 结论
+    n_ok = sum(1 for r in results if r['ok'])
+    n_all = len(results)
+    bad = [r for r in results if not r['ok']]
+
+    if a.json:
+        print(json.dumps({'ok': not bad, 'results': results},
+                         ensure_ascii=False, indent=2))
+        return 0 if not bad else 1
+
+    print()
+    print('=' * 74)
+    if not bad:
+        print('  全过：%d / %d' % (n_ok, n_all))
+        print('=' * 74)
+        print()
+        print('  三层都过了：装上了、模块能加载、11 个工具都注册成功。')
+        print()
+        print('  ⚠ 但这仍不等于「DSH 里真的能看到工具」——')
+        print('    我没有启动整个 DSH（会干扰你正在用的会话）。')
+        print('    最后一步请你自己做：重启 DSH，问它「列出你能用的 orch 工具」。')
+        return 0
+
+    print('  有 %d 项没通过（%d / %d）' % (len(bad), n_ok, n_all))
+    print('=' * 74)
+    print()
+    for r in bad:
+        print('  ✗ %s' % r['name'])
+        if r['detail']:
+            print('      %s' % r['detail'][:150])
+        if r['fix']:
+            print('      → %s' % r['fix'][:150])
+    return 1
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except Exception as e:
+        print('ERR 自检脚本自己崩了: %s' % e, file=sys.stderr)
+        sys.exit(2)

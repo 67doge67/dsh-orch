@@ -556,6 +556,63 @@ def check_tool_count_docs():
         '顶层 %d 个 / 子工具 %s 个' % (actual, sub or '?'),
         '加/删工具后要同步改 README、examples、测试注释里的数字')
 
+
+
+# ============================================================
+# 9. 内联代码拦截能拦住常见写法
+# ============================================================
+def check_inline_guard():
+    """check_inline_code() 真的能拦住常见的内联执行写法吗。
+
+    为什么加这条（2026-11-28）：
+        `powershell -c "..."` 原来漏了（正则只匹配 -Command 全称），
+        Windows 上最常用的内联写法直接放行。
+        这不是安全边界（写文件再执行照样能跑），但既然做了就要做全。
+    """
+    cat = '安全'
+    try:
+        sys.path.insert(0, PY_DIR)
+        import importlib
+        import orch_agent
+        importlib.reload(orch_agent)
+        fn = orch_agent.check_inline_code
+    except Exception as e:
+        add(cat, '能加载 check_inline_code', False, str(e)[:80])
+        return
+
+    # (命令, 期望是否放行)
+    CASES = [
+        ('python -c "print(1)"', False),
+        ('python -O -c "print(1)"', False),
+        ('node -e "console.log(1)"', False),
+        ('cmd /c dir', False),
+        ('bash -c "ls"', False),
+        ('powershell -c "Get-Process"', False),
+        ('powershell -Command "Get-Process"', False),
+        ('pwsh -c "ls"', False),
+        # 这些不该误伤
+        ('python x.py', True),
+        ('g++ -o out a.cpp', True),
+        ('powershell -File s.ps1', True),
+        ('powershell -Compress', True),
+    ]
+
+    wrong = []
+    for cmd, should_pass in CASES:
+        try:
+            passed, why = fn(cmd)
+        except Exception as e:
+            wrong.append('%s 检查时崩了: %s' % (cmd[:30], e))
+            continue
+        if passed != should_pass:
+            wrong.append('%s → %s（期望 %s）'
+                         % (cmd[:40], '放行' if passed else '拦住',
+                            '放行' if should_pass else '拦住'))
+
+    add(cat, '内联代码拦截正确（%d 个用例）' % len(CASES), not wrong,
+        '; '.join(wrong[:3]) if wrong else '全部符合预期',
+        '改 INLINE_CODE_PATTERNS 时注意别漏缩写、也别误伤 -File')
+
 def main():
     ap = argparse.ArgumentParser(description='dsh-orch 自检')
     ap.add_argument('--quick', action='store_true',
@@ -577,6 +634,7 @@ def main():
     check_hardcoded()
     check_version_docs()
     check_tool_count_docs()
+    check_inline_guard()
 
     if a.json:
         print(json.dumps(results, ensure_ascii=False, indent=2))

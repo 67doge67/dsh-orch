@@ -508,6 +508,118 @@ def do_fill(dsh):
     return 0
 
 
+
+
+# ============================================================
+# profile/package.json 的 bundles 管理
+# ============================================================
+# DSH 加载插件的两个条件（在 profile/package.json 里）：
+#   ① dependencies 里有它（link: 或版本）
+#   ② dsh.profile.bundles 里列出它
+# 只做 ① 等于没装 —— 插件不会被加载，工具一个都不出现。
+
+def _profile_pkg_path(dsh, prof):
+    return os.path.join(dsh, 'profiles', prof, 'package.json')
+
+
+def _backup_profile_pkg(path):
+    """改之前备份。放 DSH 目录外（profile 起不来时那份也跟着没）。"""
+    import shutil
+    import time
+    bak_dir = r'D:\VerityCompat\tmp\dsh-backup'
+    try:
+        os.makedirs(bak_dir, exist_ok=True)
+    except Exception:
+        bak_dir = os.path.join(os.path.dirname(path), '.bak')
+        os.makedirs(bak_dir, exist_ok=True)
+    dst = os.path.join(bak_dir, 'package.json.%s-%s'
+                       % (os.path.basename(os.path.dirname(path)),
+                          time.strftime('%Y%m%d-%H%M%S')))
+    shutil.copy(path, dst)
+    return dst
+
+
+def add_to_bundles(dsh, prof, dry=False):
+    """把 dsh-orch 加进 profile 的 dsh.profile.bundles。
+
+    返回 (ok, msg)。已经在了就返回 (True, 'already')。
+    """
+    p = _profile_pkg_path(dsh, prof)
+    if not os.path.exists(p):
+        return False, '找不到 %s' % p
+
+    try:
+        d = json.loads(io.open(p, encoding='utf-8').read())
+    except Exception as e:
+        return False, 'profile/package.json 解析失败: %s' % str(e)[:80]
+
+    dsh_f = d.setdefault('dsh', {})
+    profile_f = dsh_f.setdefault('profile', {})
+    bundles = profile_f.setdefault('bundles', [])
+
+    if PKG_NAME in bundles:
+        return True, 'already'
+
+    return ('__NEED_WRITE__', p, d, bundles)
+
+
+def do_add_bundles(dsh, prof, dry=False):
+    p = _profile_pkg_path(dsh, prof)
+    if not os.path.exists(p):
+        fail('找不到 profile 的 package.json', p)
+        return False
+
+    try:
+        d = json.loads(io.open(p, encoding='utf-8').read())
+    except Exception as e:
+        fail('profile/package.json 解析失败', str(e)[:80])
+        return False
+
+    dsh_f = d.setdefault('dsh', {})
+    profile_f = dsh_f.setdefault('profile', {})
+    bundles = profile_f.setdefault('bundles', [])
+
+    if PKG_NAME in bundles:
+        ok('bundles 里已经有 %s 了' % PKG_NAME)
+        return True
+
+    if dry:
+        print('  要改: %s' % p)
+        print('       在 dsh.profile.bundles 末尾加 %r' % PKG_NAME)
+        print('       （现在有 %d 项）' % len(bundles))
+        return True
+
+    bak = _backup_profile_pkg(p)
+    print('  ✓ 已备份: %s' % bak)
+
+    bundles.append(PKG_NAME)
+    io.open(p, 'w', encoding='utf-8').write(
+        json.dumps(d, ensure_ascii=False, indent=2))
+    ok('bundles 加了 %s（现在 %d 项）' % (PKG_NAME, len(bundles)))
+    return True
+
+
+def do_remove_bundles(dsh, prof):
+    p = _profile_pkg_path(dsh, prof)
+    if not os.path.exists(p):
+        return True
+    try:
+        d = json.loads(io.open(p, encoding='utf-8').read())
+    except Exception:
+        return True
+    bundles = ((d.get('dsh') or {}).get('profile') or {}).get('bundles') or []
+    if PKG_NAME not in bundles:
+        return True
+
+    bak = _backup_profile_pkg(p)
+    print('  ✓ 已备份: %s' % bak)
+    d['dsh']['profile']['bundles'] = [b for b in bundles if b != PKG_NAME]
+    io.open(p, 'w', encoding='utf-8').write(
+        json.dumps(d, ensure_ascii=False, indent=2))
+    ok('bundles 里移除了 %s' % PKG_NAME)
+    return True
+
+
 def do_install(dsh, profiles, target_profile=None):
     """建链接（只做这一件事）"""
     head('安装')
@@ -568,6 +680,18 @@ def do_install(dsh, profiles, target_profile=None):
              fix='手动建：ln -s "%s" "%s"' % (HERE, link))
         return 1
 
+    # ★ 第二步：写 dsh.profile.bundles（2026-11-28 补，原来漏了）
+    #
+    # 只建 junction 是不够的——DSH 还要在 profile 的 bundles 里看到它才会加载。
+    # 这一步会改 profile/package.json，所以先备份。
+    print()
+    print('  第二步：在 profile 的 bundles 里登记（不改这步插件不会被加载）')
+    if not do_add_bundles(dsh, prof):
+        warn('bundles 没写成功', '插件可能不会被加载',
+             fix='手动在 %s 的 dsh.profile.bundles 里加 %r'
+                 % (_profile_pkg_path(dsh, prof), PKG_NAME))
+        return 1
+
     print()
     print('  下一步：重启 DSH，然后问它「列出你能用的 orch 工具」')
     print('  应该看到 11 个。')
@@ -595,6 +719,8 @@ def do_uninstall(dsh, profiles):
             else:
                 os.unlink(link)
             ok('删掉 %s' % link)
+            # 同时从 bundles 移除
+            do_remove_bundles(dsh, prof)
             removed += 1
         except Exception as e:
             fail('删不掉 %s' % link, str(e)[:120])

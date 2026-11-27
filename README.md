@@ -43,10 +43,34 @@ DSH（DeepSeek Harness）插件。11 个工具 + 一个本地面板。
 | **DSH 0.2.x** | 宿主 | 插件挂不上 |
 | **Node ≥ 20** | 跑测试和 package 检查 | `npm test` 失败 |
 | **Python 3.11+** | 所有后端脚本（CI 在 3.11 / 3.12 上验证） | 工具全部调不通 |
-| **`~/.dsh/tools/llm_chat.py`** | **DSH 自带的**，不是本插件的东西 | 所有要调模型的工具失败 |
+| **`~/.dsh/tools/llm_chat.py`** | **需要你自己有一个**（见下方说明） | 所有要调模型的工具失败 |
 | **PyYAML** | `orch_models` / `orch_panel` 读写凭据和配置 | 加模型失败 |
 
-**`llm_chat.py` 是外部依赖** —— 它在你装 DSH 时就有了。本插件不打包它，也不碰你的 API key。
+**关于 `llm_chat.py`（这条要说清，之前写错了）**
+
+它**不是 DSH 自带的**。在 DSH 的 `app.asar` 里搜 `llm_chat`，0 次出现 ——
+它是 `~/.dsh/tools/` 下的一个用户自建脚本。你的机器上有，别人不一定有。
+
+**它做什么**：一个统一的「调模型」命令行入口，读 `~/.dsh/.credentials.yaml` 的 key，
+按 provider 发 HTTP 请求。本插件的 8 个脚本（agent / deliver / gate / models /
+probe / review / many / route）都通过它调模型。
+
+**它该长什么样**（最小接口，你自己实现也行）：
+
+```bash
+python llm_chat.py --provider deepseek --model deepseek-chat \
+       --ask "你好" --max-tokens 100
+# 输出：模型的回复文本
+```
+
+需要的参数：`--provider` `--model` `--ask` `--base`（可选）`--max-tokens` `--system`（可选）
+
+**本插件不打包它，也不碰你的 API key** —— key 由 `llm_chat.py` 自己从
+`~/.dsh/.credentials.yaml` 读。
+
+**替代方案**：`orch_vision.py` 是唯一不依赖它的脚本 —— 它自己实现了 PROVIDERS 表 +
+HTTP 调用（`urllib.request`），所以看图/看视频不需要 `llm_chat.py`。
+如果你需要，这条自主路径也可以扩展到文本模型（TODO）。
 
 **关于 Python 版本**：要求 3.11+，因为 CI 只在 3.11 / 3.12 上验证过。
 语法上 3.9 / 3.10 大概也能跑（代码只用到 `list[str]` 泛型注解这种 3.9 特性），

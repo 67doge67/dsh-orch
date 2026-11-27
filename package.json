@@ -26,7 +26,8 @@
     "examples",
     "tests",
     "orch_setup.py",
-    "orch_doctor.py"
+    "orch_doctor.py",
+    "orch_live.py"
   ],
   "dsh": {
     "bundle": {
@@ -42,12 +43,14 @@
     "test": "node --test tests/contract.test.mjs tests/examples.test.mjs",
     "verify:package": "node scripts/verify-package.mjs",
     "test:e2e": "python tests/e2e_deliver.py",
-    "test:all": "node --test tests/contract.test.mjs tests/examples.test.mjs && node scripts/verify-package.mjs && python orch_doctor.py && python tests/e2e_deliver.py",
+    "test:all": "node --test tests/contract.test.mjs tests/examples.test.mjs && node scripts/verify-package.mjs && python orch_doctor.py && python orch_live.py && python tests/e2e_deliver.py",
     "setup": "python orch_setup.py",
     "setup:install": "python orch_setup.py --install",
     "setup:check": "python orch_setup.py",
     "doctor": "python orch_doctor.py",
-    "doctor:quick": "python orch_doctor.py --quick"
+    "doctor:quick": "python orch_doctor.py --quick",
+    "live": "python orch_live.py",
+    "live:install": "python orch_live.py --install"
   },
   "engines": {
     "node": ">=20"
