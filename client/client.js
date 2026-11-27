@@ -200,7 +200,7 @@ async function discoverPanelUrl() {
           '<div class="head">',
           '  <b>编排面板</b>',
           '  <span class="sp"></span>',
-          '  <a href="' + PANEL_URL + '" target="_blank" rel="noopener">在新标签打开</a>',
+          '  <a href="#" data-orch-panel-link="1">在新标签打开</a>',
           '  <button type="button" data-act="reload">刷新</button>',
           '  <button type="button" data-act="close">关闭</button>',
           '</div>',
@@ -220,6 +220,20 @@ async function discoverPanelUrl() {
           // 点空白处不关闭（里面是 iframe，点不到外层）
         })
         document.body.appendChild(drawer)
+  // 点「在新标签打开」时先探测实际端口（2026-11-28）
+  // 原来这个 <a> 的 href 用的是模块级 PANEL_URL（初始 8765），
+  // 但面板被占时会 +1 —— 链接就会指向错的端口。
+  const panelLink = drawer.querySelector('[data-orch-panel-link]')
+  if (panelLink) {
+    panelLink.addEventListener('click', async (ev) => {
+      ev.preventDefault()
+      const u = await discoverPanelUrl()
+      if (u) window.open(u, '_blank', 'noopener')
+      else alert('面板没起来（试过 ' + PANEL_PORT_CANDIDATES.join(' / ') + '）')
+    })
+  }
+
+
         return drawer
       }
 
@@ -276,10 +290,6 @@ async function discoverPanelUrl() {
           if (el) el.textContent = ''
           fab.title = '编排面板（服务没起来）'
         }
-      }
-
-      function showOfflineHint() {
-        showOfflineHintIn(drawer)
       }
 
       function showOfflineHintIn(host) {

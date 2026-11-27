@@ -523,44 +523,33 @@ def _profile_pkg_path(dsh, prof):
 
 
 def _backup_profile_pkg(path):
-    """改之前备份。放 DSH 目录外（profile 起不来时那份也跟着没）。"""
+    """改之前备份。放 DSH 目录外（profile 起不来时那份也跟着没）。
+
+    ⚠ 不要硬编码 D:\...（2026-11-28 评审指出）：
+        os.makedirs('D:\\VerityCompat\\tmp') 在 Linux/macOS 上会**成功**——
+        'D:' 只是个合法目录名，会在当前工作目录下建出一串字面目录。
+        Windows 上如果 D 盘可写，也会静悄悄扔到一个跟插件无关的地方。
+        用户以为备份了，实际找不到。比崩更糟。
+
+    改为：~/.dsh/_orch-backups/（和 DSH 同目录但不在 profiles 里，
+          profile 起不来时它还在；跨平台都合法）。
+    """
     import shutil
     import time
-    bak_dir = r'D:\VerityCompat\tmp\dsh-backup'
+    dsh_home = os.environ.get('DSH_HOME') or os.path.join(
+        os.path.expanduser('~'), '.dsh')
+    bak_dir = os.path.join(dsh_home, '_orch-backups')
     try:
         os.makedirs(bak_dir, exist_ok=True)
     except Exception:
-        bak_dir = os.path.join(os.path.dirname(path), '.bak')
-        os.makedirs(bak_dir, exist_ok=True)
+        # 实在建不了就放系统临时目录（仍然跨平台合法）
+        import tempfile
+        bak_dir = tempfile.mkdtemp(prefix='orch-backup-')
     dst = os.path.join(bak_dir, 'package.json.%s-%s'
                        % (os.path.basename(os.path.dirname(path)),
                           time.strftime('%Y%m%d-%H%M%S')))
     shutil.copy(path, dst)
     return dst
-
-
-def add_to_bundles(dsh, prof, dry=False):
-    """把 dsh-orch 加进 profile 的 dsh.profile.bundles。
-
-    返回 (ok, msg)。已经在了就返回 (True, 'already')。
-    """
-    p = _profile_pkg_path(dsh, prof)
-    if not os.path.exists(p):
-        return False, '找不到 %s' % p
-
-    try:
-        d = json.loads(io.open(p, encoding='utf-8').read())
-    except Exception as e:
-        return False, 'profile/package.json 解析失败: %s' % str(e)[:80]
-
-    dsh_f = d.setdefault('dsh', {})
-    profile_f = dsh_f.setdefault('profile', {})
-    bundles = profile_f.setdefault('bundles', [])
-
-    if PKG_NAME in bundles:
-        return True, 'already'
-
-    return ('__NEED_WRITE__', p, d, bundles)
 
 
 def do_add_bundles(dsh, prof, dry=False):
@@ -579,9 +568,21 @@ def do_add_bundles(dsh, prof, dry=False):
     profile_f = dsh_f.setdefault('profile', {})
     bundles = profile_f.setdefault('bundles', [])
 
+    # ① dependencies（DSH 加载的第一个条件）
+    deps = d.setdefault('dependencies', {})
+    link_val = 'link:%s' % HERE.replace(os.sep, '/')
+    if deps.get(PKG_NAME) != link_val:
+        if dry:
+            print('  要改 dependencies: %s = %r' % (PKG_NAME, link_val))
+        else:
+            deps[PKG_NAME] = link_val
+            changed_deps = True
+
+    # ② dsh.profile.bundles（第二个条件）
     if PKG_NAME in bundles:
-        ok('bundles 里已经有 %s 了' % PKG_NAME)
-        return True
+        if not dry and deps.get(PKG_NAME) == link_val:
+            ok('dependencies 和 bundles 都已经有 %s 了' % PKG_NAME)
+            return True
 
     if dry:
         print('  要改: %s' % p)
@@ -680,12 +681,16 @@ def do_install(dsh, profiles, target_profile=None):
              fix='手动建：ln -s "%s" "%s"' % (HERE, link))
         return 1
 
-    # ★ 第二步：写 dsh.profile.bundles（2026-11-28 补，原来漏了）
+    # ★ 第二步：profile/package.json 里两样都要有（2026-11-28 补）
     #
-    # 只建 junction 是不够的——DSH 还要在 profile 的 bundles 里看到它才会加载。
-    # 这一步会改 profile/package.json，所以先备份。
+    # DSH 加载插件需要两个条件：
+    #   ① dependencies 里有它（值可以是 "link:<路径>" 或版本号）
+    #   ② dsh.profile.bundles 里列出它
+    #
+    # 原来只做了 ①（junction 等价于 link）和漏了 ②，后来又只补了 ② 而没确认 ①，
+    # 注释里写着「两个条件」但代码只做一半 —— 这次两个都做。
     print()
-    print('  第二步：在 profile 的 bundles 里登记（不改这步插件不会被加载）')
+    print('  第二步：在 profile/package.json 里登记（不改这步插件不会被加载）')
     if not do_add_bundles(dsh, prof):
         warn('bundles 没写成功', '插件可能不会被加载',
              fix='手动在 %s 的 dsh.profile.bundles 里加 %r'
