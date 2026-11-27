@@ -60,7 +60,7 @@ test('examples/tool-calls.json 存在且是合法 JSON', () => {
   assert.doesNotThrow(() => JSON.parse(raw), '样例文件必须是合法 JSON')
 })
 
-test('样例覆盖全部 10 个工具（一个不少）', async () => {
+test('样例覆盖全部 11 个工具（一个不少）', async () => {
   const examples = JSON.parse(fs.readFileSync(EXAMPLES_PATH, 'utf8'))
   const tools = await loadTools()
   const toolNames = tools.map(t => t.name)

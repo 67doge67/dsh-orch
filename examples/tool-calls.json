@@ -1,6 +1,6 @@
 {
   "_about": {
-    "what": "10 个工具的完整调用样例。每个都是能直接复制去用的 JSON（换成你自己的路径/模型）。",
+    "what": "11 个工具的完整调用样例。每个都是能直接复制去用的 JSON（换成你自己的路径/模型）。",
     "why": "只有字段名不够 —— 用户需要知道「填什么、会发生什么副作用、返回长什么样」。",
     "side_effect_levels": {
       "none": "只读或只返回文本，不动文件、不执行命令",
@@ -68,7 +68,7 @@
     "returns": "结构化的 CheckReport（含 coverage / branch / discrimination 结果）。"
   },
   "orch_agent": {
-    "purpose": "给模型 4 个工具（read_file/write_file/list_dir/run_cmd），让它在工作目录里多轮干活。不管对不对。",
+    "purpose": "给模型 5 个工具（read_file/write_file/list_dir/run_cmd/see_image），让它在工作目录里多轮干活。不管对不对。",
     "side_effect": [
       "exec",
       "network"

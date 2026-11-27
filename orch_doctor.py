@@ -484,6 +484,70 @@ def check_version_docs():
     add(cat, '版本要求一览', True,
         '; '.join('%s=%s' % (k, v) for k, v in versions.items()))
 
+
+
+# ============================================================
+# 8. 文档里说的工具数和实际一致
+# ============================================================
+def check_tool_count_docs():
+    """文档/注释里写的「N 个工具」要和实际注册数一致。
+
+    为什么加这条（2026-11-28，府主发现的）：
+        README 里那句数字曾经是过时的（加工具时忘了改）。
+        加工具时改了代码、改了测试，忘了改文档里那句话。
+        这种错不会让任何测试失败，但会误导第一次看的人。
+    """
+    cat = '文档一致性'
+
+    # 实际数
+    if not os.path.exists(INDEX_JS):
+        add(cat, '能读 index.js', False)
+        return
+    js = io.open(INDEX_JS, encoding='utf-8').read()
+    n1 = set(re.findall(r"ctx\.tools\.register\(\{\s*name:\s*'(orch_\w+)'", js))
+    n2 = set(re.findall(r"makeCheckTool\(\s*'(orch_\w+)'", js))
+    actual = len(n1 | n2)
+
+    # orch_agent 的子工具数
+    sub = None
+    p_agent = os.path.join(PY_DIR, 'orch_agent.py')
+    if os.path.exists(p_agent):
+        c = io.open(p_agent, encoding='utf-8').read()
+        i = c.find('TOOLS = [')
+        if i > 0:
+            j = c.find(']\n', i)
+            seg = c[i:j+2] if j > 0 else ''
+            sub = len(re.findall(r"'name':\s*'(\w+)'", seg))
+
+    allowed = {actual}
+    if sub:
+        allowed.add(sub)
+
+    bad = []
+    for root, dirs, files in os.walk(HERE):
+        dirs[:] = [d for d in dirs
+                   if d not in ('.git', '__pycache__', 'node_modules')]
+        for f in files:
+            if not f.endswith(('.md', '.json', '.py', '.js', '.mjs', '.yml')):
+                continue
+            p = os.path.join(root, f)
+            rel = os.path.relpath(p, HERE)
+            try:
+                t = io.open(p, encoding='utf-8', errors='replace').read()
+            except Exception:
+                continue
+            for m in re.finditer(r'(\d+)\s*个工具', t):
+                n = int(m.group(1))
+                if n not in allowed:
+                    ln = t[:m.start()].count('\n') + 1
+                    bad.append('%s:%d 说 %d 个（实际 %d / 子工具 %s）'
+                               % (rel, ln, n, actual, sub or '?'))
+
+    add(cat, '文档里写的工具数和实际一致', not bad,
+        ('共 %d 处：' % len(bad)) + '; '.join(bad[:3]) if bad else
+        '顶层 %d 个 / 子工具 %s 个' % (actual, sub or '?'),
+        '加/删工具后要同步改 README、examples、测试注释里的数字')
+
 def main():
     ap = argparse.ArgumentParser(description='dsh-orch 自检')
     ap.add_argument('--quick', action='store_true',
@@ -504,6 +568,7 @@ def main():
     check_python(quick=a.quick)
     check_hardcoded()
     check_version_docs()
+    check_tool_count_docs()
 
     if a.json:
         print(json.dumps(results, ensure_ascii=False, indent=2))

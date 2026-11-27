@@ -14,7 +14,7 @@
 > 写了没验证的事）。想看它怎么想的，从那里开始。
 把活派给别的模型（GPT / Claude / DeepSeek 等），**并且能知道它到底做没做完**。
 
-DSH（DeepSeek Harness）插件。10 个工具 + 一个本地面板。
+DSH（DeepSeek Harness）插件。11 个工具 + 一个本地面板。
 
 ## 它解决什么问题
 
@@ -317,7 +317,7 @@ python python/orch_deliver.py \
 
 ---
 
-## 10 个工具速查
+## 11 个工具速查
 
 **按你要做的事选**（完整的可复制样例在 `examples/tool-calls.json`）：
 

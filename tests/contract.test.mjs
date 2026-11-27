@@ -1,7 +1,7 @@
 // tests/contract.test.mjs —— 工具注册契约测试
 //
 // 为什么要有这个（2026-11-27）：
-//   插件是个 ESM 模块，apply(ctx) 里往 ctx.tools.register() 注册 10 个工具。
+//   插件是个 ESM 模块，apply(ctx) 里往 ctx.tools.register() 注册 11 个工具。
 //   这些工具的名字、required 字段、enum 是「用户看到的契约」——
 //   改坏一个，宿主会拒调用或者把无效参数传给 Python，而且没人会发现。
 //

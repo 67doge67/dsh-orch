@@ -3,7 +3,7 @@
 
 和 orch_dispatch 的区别：
   orch_dispatch  一问一答，模型只能回一段文字
-  orch_agent     给模型 4 个工具（read_file / write_file / list_dir / run_cmd），
+  orch_agent     给模型 5 个工具（read_file / write_file / list_dir / run_cmd / see_image），
                  让它在工作目录里自己读、自己写、自己跑命令，多轮迭代到时间用完
 
 用法：
