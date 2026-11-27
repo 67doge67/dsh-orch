@@ -16,7 +16,7 @@
     "tasks": {
       "<task_id>": {
         "id": "...", "kind": "deliver|agent|dispatch|many",
-        "model": "gpt-6.1-sol", "provider": "mfopenai",
+        "model": "your-model", "provider": "provider",
         "task": "任务描述前 80 字",
         "workdir": "D:\\...",
         "status": "running|pass|fail|unverified|error",
@@ -121,9 +121,9 @@ def begin(kind, model, task, workdir='', provider=''):
 def _guess_provider(model):
     m = (model or '').lower()
     if m.startswith(('gpt', 'o1', 'o3')):
-        return 'mfopenai'
+        return 'provider'
     if m.startswith('claude'):
-        return 'mfclaude'
+        return 'provider'
     if m.startswith('glm'):
         return 'glm'
     if m.startswith('qwen'):
@@ -218,7 +218,7 @@ if __name__ == '__main__':
     import sys
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     print('状态文件: %s' % STATUS_FILE)
-    tid = begin('deliver', 'gpt-6.1-sol', '测试任务：写个 42', r'D:\tmp')
+    tid = begin('deliver', 'your-model', '测试任务：写个 42', r'D:\tmp')
     print('开了任务:', tid)
     note(tid, '第 1 轮开始')
     set_progress(tid, round=1, verify='pending')

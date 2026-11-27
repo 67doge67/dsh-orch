@@ -69,12 +69,12 @@ PROVIDERS = {
         'key_env': 'GEMINI_API_KEY',
         'api': 'openai',
     },
-    'mfopenai': {
+    'provider': {
         'base': 'https://modelflare.dev/v1',
         'key_env': 'MF_OPENAI_API_KEY',
         'api': 'openai',
     },
-    'mfclaude': {
+    'provider': {
         'base': 'https://modelflare.dev/v1',
         'key_env': 'MF_CLAUDE_API_KEY',
         'api': 'openai',
@@ -409,9 +409,9 @@ def pick_vision_model(slot_name, explicit=None, verbose=True):
 
     # ③ 云端兜底
     # 按「能看图 + 便宜」排：fable 最便宜，opus/astra 更贵但更准
-    for cand in ('mfclaude:claude-fable-5-1',
-                 'mfclaude:claude-opus-5-5',
-                 'mfopenai:gpt-6.2-astra',
+    for cand in ('provider:model',
+                 'provider:strong-model',
+                 'provider:strong-model',
                  'gemini:gemini-3-flash'):
         prov = cand.split(':', 1)[0]
         info = PROVIDERS.get(prov)

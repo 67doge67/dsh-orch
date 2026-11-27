@@ -8,7 +8,7 @@
   3. 测试全绿就停，不进入下一轮
 
 用法：
-  python review_loop.py --task "..." --a mfopenai:gpt-6.2-sol --b mfclaude:claude-opus-5-5 --rounds 3
+  python review_loop.py --task "..." --a provider:model --b provider:strong-model --rounds 3
 """
 import sys, io, os, json, subprocess, argparse, time, ast
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
@@ -290,8 +290,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--task', default=None)
     ap.add_argument('--task-file', default=None, help='从文件读任务描述（避免命令行编码问题）')
-    ap.add_argument('--a', default='mfopenai:gpt-6.2-sol')
-    ap.add_argument('--b', default='mfclaude:claude-opus-5-5')
+    ap.add_argument('--a', default='provider:model')
+    ap.add_argument('--b', default='provider:strong-model')
     ap.add_argument('--rounds', type=int, default=3)
     ap.add_argument('--tag', default=None)
     ap.add_argument('--test', default='test_add.py', help='裁判用的测试文件（在 lab 目录下）')

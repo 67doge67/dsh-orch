@@ -32,11 +32,11 @@ r"""orch_deliver.py —— 带验收合同的一次失败升级闭环
 用法：
     python orch_deliver.py \
       --task "实现 add(a,b) 返回两数之和，写到 calc.py" \
-      --model gpt-6.1-sol \
+      --model your-model \
       --workdir D:\tmp\deliver_test \
       --deliverable calc.py \
       --verify "[\"python\", \"-c\", \"import calc; assert calc.add(2,3)==5\"]" \
-      --fallback-model gpt-6.2-astra \
+      --fallback-model your-strong-model \
       --max-seconds 300
 
     # 验收命令也可以写成字符串（会用 shell=True，不推荐）

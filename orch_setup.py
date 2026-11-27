@@ -195,7 +195,7 @@ def check_preset_models(dsh):
     """检查槽位里预设的模型，在你这个环境里到底能不能调通。
 
     为什么这么查（2026-11-28，另一个 DS 发现的问题 + 我的第一次尝试是自欺）：
-        有人看到 gpt-6.2-astra / claude-opus-5-5 这种名字会问「这是什么模型的」。
+        有人看到 your-strong-model / your-strong-model 这种名字会问「这是什么模型的」。
         那些是作者机器上的别名（走 modelflare 中转），在公开环境里不存在。
 
         我第一次的检查是「模型名在不在 model_capabilities.json 里」——
@@ -239,7 +239,7 @@ def check_preset_models(dsh):
     # 已知 provider（和 orch_vision.py 的 PROVIDERS 表保持一致）
     KNOWN_PROVIDERS = {
         'deepseek', 'glm', 'qwen', 'qwen2', 'kimi', 'doubao',
-        'ollama', 'gemini', 'mfopenai', 'mfclaude', 'mf',
+        'ollama', 'gemini', 'provider', 'provider', 'mf',
         'openai', 'anthropic', 'grok',
     }
 

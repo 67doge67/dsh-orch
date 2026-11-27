@@ -17,7 +17,7 @@
       "prompt": "用一句话解释什么是幂等"
     },
     "with_model": {
-      "model": "mfopenai:gpt-6.1-sol",
+      "model": "provider:model",
       "prompt": "用一句话解释什么是幂等",
       "system": "你是严苛的技术评审，只讲本质不举例子",
       "maxTokens": 200
@@ -38,8 +38,8 @@
       "test": "test_add.py",
       "impl": "add",
       "rounds": 3,
-      "aModel": "mfopenai:gpt-6.1-sol",
-      "bModel": "mfclaude:claude-fable-5-1",
+      "aModel": "provider:model",
+      "bModel": "provider:model",
       "lab": "D:/work/add-lab"
     },
     "returns": "每轮 B 的意见 + 终态、轮数、事件流路径。不直接返回最终源码 —— 源码在 lab 里。",
@@ -74,7 +74,7 @@
       "network"
     ],
     "example": {
-      "model": "mfopenai:gpt-6.1-sol",
+      "model": "provider:model",
       "task": "在工作目录创建 fizzbuzz.py，实现标准 FizzBuzz。做完回复 done。",
       "workdir": "D:/work/fizzbuzz",
       "maxRounds": 10,
@@ -91,7 +91,7 @@
     ],
     "example": {
       "task": "实现 quicksort，带单元测试",
-      "models": "mfopenai:gpt-6.1-sol,mfclaude:claude-fable-5-1",
+      "models": "provider:model,provider:model",
       "outRoot": "D:/work/compare-out",
       "maxRounds": 20,
       "maxSeconds": 600
@@ -113,13 +113,13 @@
     },
     "probe": {
       "action": "probe",
-      "provider": "mfopenai",
-      "model": "gpt-6.1-sol"
+      "provider": "provider",
+      "model": "your-model"
     },
     "review": {
       "action": "review",
-      "provider": "mfopenai",
-      "model": "gpt-6.1-sol",
+      "provider": "provider",
+      "model": "your-model",
       "position": "expert",
       "comment": "实干型。写代码稳、一次通过率高、token 省。缺点是响应慢（70-106 秒），官方赛排名偏低。",
       "useFor": "干活：写代码、改代码、按规格实现",
@@ -137,7 +137,7 @@
     "example": {
       "artifact": "D:/work/add.py",
       "purpose": "实现 add(a,b) 返回两数之和，支持负数和大整数",
-      "model": "mfopenai:gpt-6.1-sol",
+      "model": "provider:model",
       "timeoutSeconds": 180
     },
     "returns": "三态：pass（通过）/ fail（不通过，附具体理由）/ unsure（评审员判断不了）",
@@ -165,17 +165,17 @@
     ],
     "minimal": {
       "task": "在工作目录创建 calc.py，提供 add(a, b)，对整数返回精确的和；支持负数、零和大整数，不打印、不读输入。",
-      "model": "mfopenai:gpt-6.1-sol",
+      "model": "provider:model",
       "workdir": "D:/work/calc-task",
       "verify": "[\"python\",\"D:/checks/verify_calc.py\",\"D:/work/calc-task\"]"
     },
     "with_fallback": {
       "task": "在工作目录创建 calc.py，提供 add(a, b)，对整数返回精确的和；支持负数、零和大整数，不打印、不读输入。",
-      "model": "mfopenai:gpt-6.1-sol",
+      "model": "provider:model",
       "workdir": "D:/work/calc-task",
       "deliverable": "calc.py",
       "verify": "[\"python\",\"D:/checks/verify_calc.py\",\"D:/work/calc-task\"]",
-      "fallbackModel": "mfclaude:claude-opus-5-5",
+      "fallbackModel": "provider:strong-model",
       "maxAttempts": 2,
       "maxSeconds": 900
     },

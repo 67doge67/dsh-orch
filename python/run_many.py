@@ -3,7 +3,7 @@
 
 用法：
     python run_many.py --task-file <任务> --base <基础目录> \
-        --models gpt-6.2-sol,gpt-6.1-sol,claude-opus-5-5 \
+        --models your-model,your-model,your-strong-model \
         --out-root <输出根目录> [--max-rounds 40] [--max-seconds 1800] \
         [--min-seconds 0] [--judge <对比脚本>]
 
@@ -85,7 +85,7 @@ def _env():
 
 
 def safe_name(model):
-    """gpt-6.1-sol → gpt-6.1-sol；provider:model → provider_model"""
+    """your-model → your-model；provider:model → provider_model"""
     return model.replace(':', '_').replace('/', '_')
 
 
@@ -323,7 +323,7 @@ def main():
     ap.add_argument('--task', default=None)
     ap.add_argument('--task-file', default=None)
     ap.add_argument('--base', default=None, help='基础工作目录（会复制给每个模型）')
-    ap.add_argument('--models', required=True, help='逗号分隔，如 gpt-6.2-sol,claude-opus-5-5')
+    ap.add_argument('--models', required=True, help='逗号分隔，如 your-model,your-strong-model')
     ap.add_argument('--out-root', required=True, help='输出根目录')
     ap.add_argument('--max-rounds', type=int, default=40)
     ap.add_argument('--max-seconds', type=int, default=1800)

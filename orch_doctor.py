@@ -240,8 +240,16 @@ def check_caps():
         return
 
     routing = d.get('task_routing') or {}
+
+    # 公开版是空框架（2026-11-28）—— 空是合法状态，只要有说明
+    is_empty_framework = (not routing) and (d.get('_about') or d.get('note'))
+    if is_empty_framework:
+        add(cat, '路由表是空框架（公开版的正常状态）', True,
+            '跑 python orch_setup.py --fill 或手动填')
+        return
+
     add(cat, '有 task_routing', bool(routing), '空的路由表等于没推荐',
-        '至少要有 code_write / code_review 两条')
+        '跑 python orch_setup.py --fill，或手动加 code_write / code_review')
 
     tiers = set()
     empty = []

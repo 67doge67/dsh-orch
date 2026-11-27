@@ -15,7 +15,7 @@
 
 用法：
   python orch_gate.py --artifact <文件> --purpose "这段代码该干什么" \
-      [--model claude-opus-5-5] [--json]
+      [--model your-strong-model] [--json]
 
 返回码：
   0  通过
@@ -69,7 +69,7 @@ def _slot_model():
             return m
     except Exception:
         pass
-    return 'gpt-6.1-sol'      # 最后兜底
+    return 'your-model'      # 最后兜底
 
 
 def _slot_fallback():
@@ -82,7 +82,7 @@ def _slot_fallback():
         import orch_slots
         return orch_slots.get_fallback('gatekeeper')
     except Exception:
-        return 'claude-opus-5-5'
+        return 'your-strong-model'
 
 
 DEFAULT_GATEKEEPER = _slot_model()

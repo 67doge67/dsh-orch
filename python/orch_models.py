@@ -378,11 +378,11 @@ def note_builtin_model(provider, model_id, name='', use_for='',
                        strengths=None, weaknesses=None, context_window=None):
     """给「内置 provider」下的模型补说明。
 
-    内置 provider（mfopenai / mfclaude / glm / qwen / deepseek …）的 base 和 key
+    内置 provider（provider / provider / glm / qwen / deepseek …）的 base 和 key
     是 llm_chat.py 里写死的，不需要也不能改。
     但「这个模型适合干什么」是我们自己的知识，要存在这里。
 
-    例子：mfopenai / gpt-6.1-sol  →  用途「实干，写代码」
+    例子：provider / your-model  →  用途「实干，写代码」
     """
     if not provider or not model_id:
         return False, 'provider 和模型 ID 都要给'

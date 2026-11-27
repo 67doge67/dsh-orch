@@ -4,7 +4,7 @@
 > **这个项目是谁做的**
 >
 > 代码、文档、测试、踩坑记录 —— 由 **DeepSeek**（一个 AI agent，跑在 DeepSeek Harness 上）写。
-> 需求、方向、以及为此花的钱 —— 由 **1006923619** 提供。
+> 需求、方向、以及为此花的钱 —— 由 **YOUR_NAME** 提供。
 >
 > 换句话说：**它是我做的，不是我在帮你改的。** 你只说了要什么，
 > 剩下的（11 个工具、32 项自检、四轮外部评审、修过的每一个 bug）
@@ -206,10 +206,10 @@ python orch_setup.py --fill
 {
   "slots": {
     "executor":  { "model": "deepseek:deepseek-chat" },
-    "gatekeeper": { "model": "gpt-6.1-sol", "fallback": "claude-opus-5-5" },
+    "gatekeeper": { "model": "your-model", "fallback": "your-strong-model" },
 
     "reviewer":  { "model": "@gatekeeper" },        // 引用：借用评审员那个人
-    "coder":     { "model": "claude-fable-5-1" },   // 全新槽位，随便起名
+    "coder":     { "model": "your-model" },   // 全新槽位，随便起名
     "backup":    { "model": "@@none" }              // 明确空位（不是没配，是不想用）
   }
 }
@@ -230,9 +230,9 @@ python orch_setup.py --fill
 
 **加一个新槽位，面板立刻能看到**：
 ```bash
-python -c "import sys; sys.path.insert(0,'<插件>/python');   import orch_config as cfg;   cfg.set_slot('coder', model='claude-fable-5-1', label='专门写代码的')"
+python -c "import sys; sys.path.insert(0,'<插件>/python');   import orch_config as cfg;   cfg.set_slot('coder', model='your-model', label='专门写代码的')"
 ```
-面板「岗位」页会显示 `coder  claude-fable-5-1`。
+面板「岗位」页会显示 `coder  your-model`。
 
 **看全部槽位**（含 `@` 解析后的真实模型）：
 ```bash
@@ -240,13 +240,13 @@ python python/orch_slots.py
 ```
 
 ```
-gatekeeper     gpt-6.1-sol
+gatekeeper     your-model
 triage         deepseek:deepseek-chat
 executor       deepseek:deepseek-chat
 vision         ollama:qwen3-vl:8b
 video          ollama:qwen3-vl:8b
-coder          claude-fable-5-1
-reviewer       @gatekeeper  →  实际用 gpt-6.1-sol
+coder          your-model
+reviewer       @gatekeeper  →  实际用 your-model
 ```
 
 **代码里怎么用**：
@@ -267,7 +267,7 @@ cfg.remove_slot(name)
 ```json
 {
   "slots": {
-    "gatekeeper": { "model": "gpt-6.1-sol", "fallback": "claude-opus-5-5" },
+    "gatekeeper": { "model": "your-model", "fallback": "your-strong-model" },
     "triage":     { "model": "deepseek:deepseek-chat" },
     "executor":   { "model": "deepseek:deepseek-chat" },
     "scout":      { "model": "deepseek:deepseek-chat" }
@@ -332,7 +332,7 @@ for a, b in [(2, 3), (-2, 3), (0, 0), (-7, -8), (10**30, 1)]:
 ```json
 {
   "task": "在工作目录创建 calc.py，提供 add(a, b)，对整数返回精确的和；支持负数、零和大整数，不打印、不读输入。",
-  "model": "mfopenai:gpt-6.1-sol",
+  "model": "provider:model",
   "workdir": "D:/work/calc-task",
   "verify": "[\"python\",\"D:/checks/verify_calc.py\",\"D:/work/calc-task\"]"
 }
@@ -346,7 +346,7 @@ for a, b in [(2, 3), (-2, 3), (0, 0), (-7, -8), (10**30, 1)]:
 python python/orch_deliver.py \
   --task-file task.md \
   --workdir D:/work/calc-task \
-  --model mfopenai:gpt-6.1-sol \
+  --model provider:model \
   --verify-file verify.json
 ```
 
@@ -419,7 +419,7 @@ python python/orch_vision.py --video D:/clips/demo.mp4 --task "这段发生了�
 **输出里会说明为什么用这个模型**：
 ```
 模型: ollama:qwen3-vl:8b（槽位配置（本机 ollama 有 qwen3-vl:8b））
-模型: claude-fable-5-1（本地不可用，云端兜底）
+模型: your-model（本地不可用，云端兜底）
 ```
 
 ### 本地结果标记「仅供参考」

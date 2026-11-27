@@ -250,10 +250,10 @@ PAGE = r'''<!DOCTYPE html>
         给内置 provider 下的模型补一条说明（不改连接信息）：
       </div>
       <div class="form">
-        <label>provider<span class="hint">如 mfopenai / mfclaude / glm</span>
-          <input id="n-provider" placeholder="mfopenai" autocomplete="off"></label>
-        <label>模型 ID<span class="hint">如 gpt-6.1-sol</span>
-          <input id="n-model" placeholder="gpt-6.1-sol" autocomplete="off"></label>
+        <label>provider<span class="hint">如 provider / provider / glm</span>
+          <input id="n-provider" placeholder="provider" autocomplete="off"></label>
+        <label>模型 ID<span class="hint">如 your-model</span>
+          <input id="n-model" placeholder="your-model" autocomplete="off"></label>
         <label>显示名<span class="hint">可选</span>
           <input id="n-name" placeholder="GPT-6.1 Sol" autocomplete="off"></label>
         <label>用途<span class="hint">拿它干什么</span>
@@ -1014,14 +1014,14 @@ tick(); setInterval(tick, 2000);
 #   拿来给用户看会吓人。而且输入/输出/缓存单价不同，这里只能给混合值。
 #   要精确：直接看你后台账单。
 PRICE_PER_M = {
-    'claude-opus-5-5': 0.029,      # 实测 $29.47 / 1014.8M
-    'claude-fable-5-1': 0.84,      # 实测 $0.504 / 0.6M（样本小，不可靠）
+    'your-strong-model': 0.029,      # 实测 $29.47 / 1014.8M
+    'your-model': 0.84,      # 实测 $0.504 / 0.6M（样本小，不可靠）
     'claude-fable-5-2': 0.84,
-    'gpt-6.2-astra': 0.166,        # 实测 $4.51 / 27.1M
-    'gpt-6.1-sol': 0.011,          # 实测 $0.177 / 16.2M
-    'gpt-6.1-terra': 0.015,
-    'glm-5.3-flash': 0.001,
-    'glm-5.3-flashx': 0.002,
+    'your-strong-model': 0.166,        # 实测 $4.51 / 27.1M
+    'your-model': 0.011,          # 实测 $0.177 / 16.2M
+    'your-model': 0.015,
+    'your-model': 0.001,
+    'your-model': 0.002,
 }
 PRICE_IS_ESTIMATE = True
 

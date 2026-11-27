@@ -2,7 +2,7 @@
 """usage_track.py —— 从 ~/.dsh/llm-usage.log 统计 token 与花费
 
 为什么这样做：llm_chat.py 每次调用都会往 llm-usage.log 追加一行
-  {"at": "2026-11-26 23:38:13", "provider": "mfopenai", "model": "gpt-6.1-sol",
+  {"at": "2026-11-26 23:38:13", "provider": "provider", "model": "your-model",
    "in": 99550, "out": 77, "total": 99627}
 但 --full-json 的 FULLJSON 行里**不含 usage**（只含 finish_reason/content/tool_calls），
 所以 orch_agent 之前一直读到 in=0 out=0。
@@ -25,11 +25,11 @@ LOG = os.path.join(os.path.expanduser('~'), '.dsh', 'llm-usage.log')
 # 来源：memory 里记的「模型API成本（关键基数）」
 PRICES = {
     # model 前缀匹配 → (输入单价, 输出单价)，单位 美元/1M token
-    'gpt-6.1-terra': (0.015, None),
-    'gpt-6.2-sol': (0.03, None),
-    'gpt-6.1-sol': (0.03, None),
+    'your-model': (0.015, None),
+    'your-model': (0.03, None),
+    'your-model': (0.03, None),
     'gpt-6-sol': (0.03, None),
-    'gpt-6.2-astra': (0.03, None),
+    'your-strong-model': (0.03, None),
     'gpt-6-astra': (0.03, None),
     'gpt': (0.03, None),          # 兜底：GPT 系按 6.2-sol 的价格
     'claude': (None, None),       # Claude 走另一个渠道，价格待补

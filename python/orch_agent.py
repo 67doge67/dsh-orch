@@ -7,7 +7,7 @@
                  让它在工作目录里自己读、自己写、自己跑命令，多轮迭代到时间用完
 
 用法：
-  python orch_agent.py --model gpt-6.1-sol --workdir <目录> --task-file <任务> \
+  python orch_agent.py --model your-model --workdir <目录> --task-file <任务> \
                        [--max-rounds 40] [--max-seconds 1800] [--max-tokens 900000]
 
 环境：
@@ -963,8 +963,8 @@ def _custom_base_for(provider, model):
     """查 orch_models 里有没有这个自定义模型。返回 baseURL 或 None。
 
     为什么要这个：split_model 是按模型名前缀硬编码的
-    （claude*/glm*/gemini*/默认 mfopenai），
-    用户自己加的 provider（比如 myapi）不在里面，会被兜底成 mfopenai 然后调不通。
+    （claude*/glm*/gemini*/默认 provider），
+    用户自己加的 provider（比如 myapi）不在里面，会被兜底成 provider 然后调不通。
     所以先问一下注册表。
     """
     try:
@@ -982,22 +982,22 @@ def split_model(spec):
 
     支持三种写法：
         provider:model           明确指定（如 myapi:gpt-4o-mini）
-        model                    按前缀猜（claude*→mfclaude / glm*→glm / …）
+        model                    按前缀猜（claude*→provider / glm*→glm / …）
     """
     if ':' in spec:
         i = spec.index(':')
         return spec[:i], spec[i + 1:]
     m = spec.lower()
     if m.startswith('claude') or 'opus' in m or 'fable' in m or 'haiku' in m:
-        return 'mfclaude', spec
+        return 'provider', spec
     if m.startswith('glm'):
         return 'glm', spec
     if m.startswith('gemini'):
         return 'gemini', spec
-    return 'mfopenai', spec
+    return 'provider', spec
 def main():
     ap = argparse.ArgumentParser(description='通用 agent 循环')
-    ap.add_argument('--model', required=True, help='模型，如 gpt-6.1-sol 或 mfopenai:gpt-6.1-sol')
+    ap.add_argument('--model', required=True, help='模型，如 your-model 或 provider:model')
     ap.add_argument('--workdir', required=True, help='工作目录（模型只能在这里读写）')
     ap.add_argument('--task', default=None)
     ap.add_argument('--task-file', default=None)

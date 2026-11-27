@@ -8,7 +8,7 @@
     python orch_route.py --task code_review --difficulty hard --json
 
 返回（--json 时最后一行）：
-    {"recommended": "claude-opus-5-5", "reason": "...", "alternatives": [...],
+    {"recommended": "your-strong-model", "reason": "...", "alternatives": [...],
      "confidence": "high|medium|low", "table_version": 1}
 """
 import argparse
@@ -102,13 +102,23 @@ def route(task, difficulty, table=None):
     models = t.get('models') or {}
     routing = t.get('task_routing') or {}
 
+    if not routing:
+        return {
+            'recommended': None,
+            'reason': '路由表是空的 —— 还没填。'
+                      '跑 python orch_setup.py --fill，或者手动编辑 '
+                      'model_capabilities.json 的 task_routing。',
+            'alternatives': [],
+            'confidence': 0,
+        }
+
     if task not in routing:
         return {
             'recommended': None,
-            'reason': '未知任务类型 %r，可用：%s' % (task, ', '.join(VALID_TASKS)),
+            'reason': '路由表里没有 %r 这个任务类型。可用的：%s'
+                      % (task, ', '.join(routing.keys())),
             'alternatives': [],
-            'confidence': 'low',
-            'table_version': t.get('version'),
+            'confidence': 0,
         }
 
     tier_map = routing[task]
