@@ -155,6 +155,49 @@ ln -s /path/to/dsh-orch ~/.dsh/profiles/desktop/node_modules/dsh-orch
 
 配置文件在 `~/.dsh/orch-config.json`。**第一次运行时会自动生成一份**，可以直接改。
 
+### 槽位默认是空的（要你填）
+
+**装好之后槽位里一个模型都没有。** 这是故意的：
+
+```
+作者机器上的模型名（gpt-6.1-sol / claude-opus-5-5 之类）是私有别名，
+在你的环境里不存在。填一个错的名字，比留空更糟 ——
+你会看到「模型不存在」，然后花时间怀疑是插件坏了。
+```
+
+**一条命令填好**（按你有的 API key 自动选）：
+
+```bash
+python orch_setup.py --fill
+```
+
+它会：
+```
+① 检查 ~/.dsh/.credentials.yaml 里哪些 provider 有 key
+② 按「通用模型名」填进去（deepseek / glm / qwen / kimi / doubao / gemini）
+③ 评审员用强一点的（如 deepseek-reasoner），执行者用便宜的
+④ 能看图的才填 vision / video，不能就留空并说明
+⑤ 已经有值的槽位不动（不覆盖你的选择）
+```
+
+**输出长这样：**
+```
+检测到 2 个 provider 有 key：deepseek, glm
+
+填好了：
+  executor     → deepseek:deepseek-chat
+  scout        → deepseek:deepseek-chat
+  triage       → deepseek:deepseek-chat
+  gatekeeper   → deepseek:deepseek-reasoner
+
+没动的：vision / video（没有能看图的模型，留空）
+```
+
+**手动填也行**：改 `~/.dsh/orch-config.json`，或者用面板「岗位」页。
+
+**没填会怎样**：调工具时报「槽位是空的，请配置」——
+不会报「模型不存在」那种让你猜的错。
+
 ### 槽位：自由定义、可替换、可交换
 
 **槽位不是固定六个。名字随便起，值可以是模型，也可以引用另一个槽位。**

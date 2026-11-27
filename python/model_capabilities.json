@@ -1,4 +1,22 @@
 {
+  "_about_model_names": {
+    "what": "这个文件里的模型名是「示例」，不是通用模型名",
+    "read_me_first": "gpt-6.2-astra / claude-opus-5-5 / claude-fable-5-1 / gpt-6.1-sol / gpt-6.1-terra 这些名字，是作者在自己机器上给模型起的别名（走 modelflare 中转），**在公开环境里不存在**。",
+    "what_to_do": [
+      "① 打开 ~/.dsh/orch-config.json，把槽位里的模型换成你环境里真实有的",
+      "② 或者跑 python orch_setup.py，它会告诉你哪些预设模型在你这里调不通",
+      "③ 模型注册表本身可以直接编辑：python orch_models.py list 看有哪些"
+    ],
+    "why_not_rename": "作者环境里这些别名指向具体模型（astra=最强、sol=干活、fable=便宜、opus=贵但准），换人不用改代码。但这些名字对别人没意义 —— 所以需要你换成自己的。",
+    "generic_names_that_do_exist": [
+      "deepseek:deepseek-chat",
+      "deepseek:deepseek-reasoner",
+      "glm:glm-4-plus",
+      "qwen:qwen-max",
+      "kimi:moonshot-v1-8k",
+      "doubao:doubao-pro-32k"
+    ]
+  },
   "version": 6,
   "updated": "2026-11-27",
   "note": "能力表只用于「建议」，不拦截任何工具调用。数据来源见 evidence 字段。",

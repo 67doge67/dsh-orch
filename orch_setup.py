@@ -189,6 +189,124 @@ def check_installed(dsh, profiles):
     return installed
 
 
+
+
+def check_preset_models(dsh):
+    """检查槽位里预设的模型，在你这个环境里到底能不能调通。
+
+    为什么这么查（2026-11-28，另一个 DS 发现的问题 + 我的第一次尝试是自欺）：
+        有人看到 gpt-6.2-astra / claude-opus-5-5 这种名字会问「这是什么模型的」。
+        那些是作者机器上的别名（走 modelflare 中转），在公开环境里不存在。
+
+        我第一次的检查是「模型名在不在 model_capabilities.json 里」——
+        但那注册表是插件自己带的，当然对得上。**等于自欺。**
+
+        现在改查两件真事：
+          ① 这个 provider 有没有配 API key（没 key 一定调不通）
+          ② provider 是不是已知的（不认识的 provider 一定调不通）
+
+    仍然只是**提示**，不改你的配置。
+    """
+    cfg_path = os.path.join(dsh, 'orch-config.json')
+
+    slots = {}
+    source = ''
+    if os.path.exists(cfg_path):
+        try:
+            cfg = json.loads(io.open(cfg_path, encoding='utf-8').read())
+            slots = cfg.get('slots') or {}
+            source = '配置文件'
+        except Exception:
+            pass
+
+    if not slots:
+        # 配置还没生成 → 用 DEFAULTS 检查
+        # 这样陌生人第一次跑 setup 就能看到「预设模型你这里有 key 吗」
+        try:
+            sys.path.insert(0, os.path.join(HERE, 'python'))
+            import orch_config as _cfg
+            slots = _cfg.DEFAULTS.get('slots') or {}
+            source = '内置默认值（配置还没生成）'
+        except Exception:
+            return
+
+    if not slots:
+        return
+
+    if source:
+        print('  （检查的是%s）' % source)
+
+    # 已知 provider（和 orch_vision.py 的 PROVIDERS 表保持一致）
+    KNOWN_PROVIDERS = {
+        'deepseek', 'glm', 'qwen', 'qwen2', 'kimi', 'doubao',
+        'ollama', 'gemini', 'mfopenai', 'mfclaude', 'mf',
+        'openai', 'anthropic', 'grok',
+    }
+
+    # 读凭据，看哪些 provider 有 key
+    have_key = set()
+    cred = os.path.join(dsh, '.credentials.yaml')
+    if os.path.exists(cred):
+        try:
+            import yaml
+            d = yaml.safe_load(io.open(cred, encoding='utf-8').read()) or {}
+            refs = d.get('refs') or {}
+            for k, v in refs.items():
+                # DEEPSEEK_API_KEY → deepseek
+                if k.endswith('_API_KEY') and isinstance(v, (str, dict)):
+                    have_key.add(k[:-len('_API_KEY')].lower())
+        except Exception:
+            pass
+    # 环境变量里也算
+    for p in KNOWN_PROVIDERS:
+        if os.environ.get(p.upper() + '_API_KEY'):
+            have_key.add(p)
+
+    no_key = []
+    unknown_prov = []
+
+    for name, spec in slots.items():
+        if not isinstance(spec, dict):
+            continue
+        model = spec.get('model') or ''
+        if not model or model.startswith('@') or model.startswith('@@'):
+            continue
+
+        prov = model.split(':', 1)[0] if ':' in model else ''
+        if not prov:
+            # 没写 provider（只有模型名）→ 靠插件猜，提示一下
+            unknown_prov.append((name, model, '没写 provider 前缀'))
+            continue
+        if prov not in KNOWN_PROVIDERS:
+            unknown_prov.append((name, model, 'provider %r 不认识' % prov))
+            continue
+        # ollama 本地不需要真 key
+        if prov == 'ollama':
+            continue
+        if prov not in have_key:
+            no_key.append((name, model, prov))
+
+    if no_key:
+        warn('有 %d 个槽位的 provider 没配 key' % len(no_key),
+             '这些槽位调的时候会失败',
+             fix='三种解法：\n' + '\n'.join(
+                 '           %s → %s（缺 %s 的 key）' % (n, m, p)
+                 for n, m, p in no_key[:5])
+                 + '\n         ① 在 ~/.dsh/.credentials.yaml 的 refs 里加 %s_API_KEY'
+                   % no_key[0][2]
+                 + '\n         ② 或者把槽位换成你有 key 的 provider'
+                 + '\n         ③ 或者用面板「岗位」页改')
+
+    if unknown_prov:
+        warn('有 %d 个槽位的模型名可能不对' % len(unknown_prov),
+             '这些名字看起来不是你环境里能直接用的',
+             fix='\n'.join('           %s → %s（%s）' % (n, m, why)
+                           for n, m, why in unknown_prov[:5])
+                 + '\n         打开 %s 换成你有的模型' % cfg_path)
+
+    if not no_key and not unknown_prov:
+        ok('所有槽位指向的 provider 都配了 key')
+
 def check_config(dsh):
     """配置文件在不在、能不能生成"""
     p = os.path.join(dsh, 'orch-config.json')
@@ -212,6 +330,184 @@ def check_config(dsh):
 # ============================================================
 # 安装
 # ============================================================
+
+
+# ============================================================
+# --fill：按你有的 key，自动填槽位
+# ============================================================
+# 只填「确定存在」的通用模型名。不确定的留空并告诉你怎么填。
+# 已经有值的槽位不动（不覆盖你的选择）。
+
+# provider → [优先级从高到低的模型名, 说明]
+GENERIC_MODELS = [
+    ('deepseek', 'deepseek:deepseek-chat', '通用对话，便宜'),
+    ('deepseek', 'deepseek:deepseek-reasoner', '推理强，慢一点'),
+    ('glm', 'glm:glm-4-plus', '中文好，便宜'),
+    ('qwen', 'qwen:qwen-max', '综合均衡'),
+    ('kimi', 'kimi:moonshot-v1-8k', '长文本'),
+    ('doubao', 'doubao:doubao-pro-32k', '字节'),
+    ('gemini', 'gemini:gemini-2.0-flash', '多模态，但需要代理'),
+]
+
+
+def _providers_with_key(dsh):
+    """哪些 provider 配了 key。"""
+    have = set()
+    cred = os.path.join(dsh, '.credentials.yaml')
+    if os.path.exists(cred):
+        try:
+            import yaml
+            d = yaml.safe_load(io.open(cred, encoding='utf-8').read()) or {}
+            for k, v in (d.get('refs') or {}).items():
+                if k.endswith('_API_KEY') and (isinstance(v, str) and v
+                                               or isinstance(v, dict)):
+                    have.add(k[:-len('_API_KEY')].lower())
+        except Exception:
+            pass
+    for prov, _, _ in GENERIC_MODELS:
+        if os.environ.get(prov.upper() + '_API_KEY'):
+            have.add(prov)
+    return have
+
+
+def do_fill(dsh):
+    """按可用 provider 自动填槽位。"""
+    head('自动填充槽位')
+
+    have = _providers_with_key(dsh)
+    if not have:
+        warn('一个 provider 的 key 都没找到',
+             '没 key 什么都跑不了',
+             fix='先在 ~/.dsh/.credentials.yaml 的 refs 里配至少一个，'
+                 '比如 DEEPSEEK_API_KEY 或 GLM_API_KEY')
+        return 1
+
+    print('  检测到 %d 个 provider 有 key：%s'
+          % (len(have), ', '.join(sorted(have))))
+
+    # 按优先级排可用模型
+    available = [(prov, model, desc) for prov, model, desc in GENERIC_MODELS
+                 if prov in have]
+    if not available:
+        warn('有 key 的 provider 不在通用列表里',
+             '这些：%s' % ', '.join(sorted(have)),
+             fix='手动改 %s，或者告诉我该填什么'
+                 % os.path.join(dsh, 'orch-config.json'))
+        return 1
+
+    print('  可用的通用模型：')
+    for prov, model, desc in available:
+        print('    %-28s %s' % (model, desc))
+    print()
+
+    # 读配置（没有就生成）
+    cfg_path = os.path.join(dsh, 'orch-config.json')
+    if not os.path.exists(cfg_path):
+        try:
+            sys.path.insert(0, os.path.join(HERE, 'python'))
+            import orch_config as _c
+            _c.load()      # 会自动生成
+        except Exception as e:
+            warn('生成配置失败', str(e)[:80])
+            return 1
+
+    try:
+        cfg = json.loads(io.open(cfg_path, encoding='utf-8').read())
+    except Exception as e:
+        warn('读配置失败', str(e)[:80])
+        return 1
+
+    slots = cfg.setdefault('slots', {})
+
+    # 按岗位分配：便宜通用 → 干活的槽位；强一点 → 评审
+    cheapest = available[0][1]          # 最便宜/最通用的那个
+    # 评审想要强一点的：优先 reasoner，其次最后一个可用
+    strong = None
+    for prov, model, desc in available:
+        if 'reasoner' in model:
+            strong = model
+            break
+    if not strong:
+        strong = available[-1][1]
+
+    PLAN = {
+        'executor': cheapest,
+        'scout': cheapest,
+        'triage': cheapest,
+        'gatekeeper': strong,
+    }
+
+    filled = []
+    skipped = []
+    for name, model in PLAN.items():
+        cur = slots.get(name) or {}
+        old_model = (cur.get('model') or '').strip()
+        if old_model and not old_model.startswith('@@'):
+            skipped.append((name, old_model))
+            continue
+        cur['model'] = model
+        slots[name] = cur
+        filled.append((name, model))
+
+    # vision / video 单独处理（要能看图的）
+    for name in ('vision', 'video'):
+        cur = slots.get(name) or {}
+        old_model = (cur.get('model') or '').strip()
+        if old_model and not old_model.startswith('@@'):
+            skipped.append((name, old_model))
+            continue
+        # 有 ollama 且有视觉模型 → 用本地
+        if 'ollama' in have:
+            try:
+                import subprocess as _sp
+                r = _sp.run([sys.executable, '-c',
+                             'import sys;sys.path.insert(0,"%s");'
+                             'import orch_vision as v;'
+                             'ok,m,w=v.probe_ollama();'
+                             'print(",".join(x for x in m if "vl" in x or "vision" in x))'
+                             % os.path.join(HERE, 'python')],
+                            capture_output=True, timeout=20)
+                vl = (r.stdout or b'').decode('utf-8', 'replace').strip()
+                if vl:
+                    cur['model'] = 'ollama:' + vl.split(',')[0]
+                    slots[name] = cur
+                    filled.append((name, cur['model']))
+                    continue
+            except Exception:
+                pass
+        # 否则用能看图的云端
+        vis = None
+        for prov, model, desc in available:
+            if prov == 'gemini':
+                vis = model
+                break
+        if vis:
+            cur['model'] = vis
+            slots[name] = cur
+            filled.append((name, vis))
+        else:
+            skipped.append((name, '（没有能看图的模型，留空）'))
+
+    io.open(cfg_path, 'w', encoding='utf-8').write(
+        json.dumps(cfg, ensure_ascii=False, indent=2))
+
+    print('  填好了：')
+    for name, model in filled:
+        print('    %-12s → %s' % (name, model))
+    if skipped:
+        print()
+        print('  没动的（已经有值，或者没有合适的）：')
+        for name, why in skipped:
+            print('    %-12s %s' % (name, why))
+
+    print()
+    ok('配置文件: %s' % cfg_path)
+    print()
+    print('  这些模型名是「通用」的，但你的 provider 认不认要看实际情况。')
+    print('  验证一下：python python/orch_route.py --task code_write --difficulty easy')
+    return 0
+
+
 def do_install(dsh, profiles, target_profile=None):
     """建链接（只做这一件事）"""
     head('安装')
@@ -323,6 +619,8 @@ def main():
     ap.add_argument('--check', action='store_true', help='只检查（默认行为）')
     ap.add_argument('--uninstall', action='store_true', help='撤销安装')
     ap.add_argument('--profile', default='', help='装到哪个 profile')
+    ap.add_argument('--fill', action='store_true',
+                    help='按你有的 API key 自动填槽位（不覆盖已有值）')
     a = ap.parse_args()
 
     print('=' * 72)
@@ -369,8 +667,12 @@ def main():
 
     head('4. 配置')
     check_config(dsh)
+    check_preset_models(dsh)
 
     # 动作
+    if a.fill:
+        return do_fill(dsh)
+
     if a.uninstall:
         return do_uninstall(dsh, profiles)
 

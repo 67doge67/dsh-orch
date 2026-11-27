@@ -72,26 +72,27 @@ DEFAULTS = {
 
     # 岗位槽位：岗位固定，坐的人可换
     'slots': {
+        # ⚠ 下面这些模型名是作者机器上的「别名」（走 modelflare 中转），
+        #   在公开环境里不存在。换人不用改代码，改 orch-config.json 或跑面板即可。
+        #   orch_setup.py 会检测哪些在你这里调不通。
         'gatekeeper': {
-            'model': 'gpt-6.1-sol',
-            'fallback': 'claude-opus-5-5',
-            'label': '评审员',
-            'note': '每次评审起一个新会话，把提示词交给它。换这个就换门卫。',
+            'model': '',
+            'fallback': '',
+            'label': '评审员（判断产物对不对）',
+            'note': '这个岗位要有判断力。建议用你能拿到的较强模型。'
+                    '没配的话 orch_gate 会直接报「槽位是空的」。',
         },
         'triage': {
-            'model': 'deepseek:deepseek-chat',
-            'fallback': 'gpt-6.1-terra',
-            'label': '分诊（第一关）',
-            'note': '只判「值不值得占用专家一次」，要快不要聪明。',
+            'model': '',
+            'fallback': '',
+            'label': '分诊（第一关：值不值得派）',
+            'note': '只要快，不需要聪明。DeepSeek / GLM 这类就够。',
         },
         'executor': {
-            # 默认用 DeepSeek：便宜、快、国内直连。
-            # 真难题再手动指定 astra / opus（不要在默认值里烧钱）。
-            'model': 'deepseek:deepseek-chat',
-            'fallback': 'gpt-6.1-sol',
+            'model': '',
+            'fallback': '',
             'label': '执行者（默认干活的人）',
-            'note': 'orch_deliver / orch_agent 没指定模型时用它。'
-                    '默认 DeepSeek（省），真难题手动换 astra/opus。',
+            'note': '日常干活用它。想省钱选便宜的；真难题再临时指定强模型。',
         },
         # ---- 视觉专用槽位（2026-11-27 加）----
         #
@@ -106,25 +107,22 @@ DEFAULTS = {
         #   要准确 → 换成 gemini / fable / opus
         #   换人只改配置/面板，不改代码
         'vision': {
-            'model': 'ollama:qwen3-vl:8b',
-            'fallback': 'claude-fable-5-1',
+            'model': '',
+            'fallback': '',
             'label': '看图（单张图片识别）',
-            'note': '判断图里有什么、文字是什么、UI 状态如何。'
-                    '想省钱可换成本地视觉模型（如 qwen-vl），想更准换 fable/opus。',
+            'note': '能看图的模型才行。本地 ollama（qwen3-vl）省钱，云端 gemini / claude 更准。',
         },
         'video': {
-            'model': 'ollama:qwen3-vl:8b',
-            'fallback': 'claude-fable-5-1',
+            'model': '',
+            'fallback': '',
             'label': '看视频（抽帧后理解内容）',
-            'note': '先抽帧再送模型。默认 Gemini——它原生支持视频，'
-                    '不需要自己抽帧也能看。想省钱可换成本地模型但要自己抽帧。',
+            'note': '先抽帧再送模型。视频比图贵 1-2 个数量级，别无脑加帧。',
         },
         'scout': {
-            # 侦察只需要快和便宜，不需要聪明
-            'model': 'deepseek:deepseek-chat',
-            'fallback': 'glm-5.3-flash',
+            'model': '',
+            'fallback': '',
             'label': '侦察兵（查资料、摸底）',
-            'note': '派去查东西的便宜工，要快要便宜不要聪明。',
+            'note': '要快要便宜，不需要聪明。',
         },
     },
 
