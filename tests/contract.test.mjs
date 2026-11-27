@@ -111,7 +111,7 @@ async function loadTools() {
 // 测试
 // ---------------------------------------------------------------------------
 
-test('工具数量是 10 个（一个不多一个不少）', async () => {
+test('工具数量是 11 个（一个不多一个不少）', async () => {
   const tools = await loadTools()
   const names = tools.map(t => t.name).filter(Boolean)
 
@@ -138,6 +138,37 @@ test('每个工具都有 description 和 parameters', async () => {
     assert.equal(typeof t.execute, 'function',
       `${t.name} 必须有 execute 函数`)
   }
+})
+
+
+test('★ 每个工具都必须有合法的 output（DSH 强制要求，缺一个全部注册失败）', async () => {
+  const tools = await loadTools()
+  const problems = []
+
+  for (const t of tools) {
+    // DSH 源码的检查（app.asar 里搜 "must declare output"）：
+    //   throw new TypeError(`tool "${name}" must declare output { schema, render, presentationMeta? }`)
+    // 意思是 output 必须是对象，且 render 必须是函数。
+    const o = t.output
+    if (o === undefined || o === null) {
+      problems.push(`${t.name}: 没有 output —— 会导致全部工具注册失败`)
+      continue
+    }
+    if (typeof o !== 'object' || Array.isArray(o)) {
+      problems.push(`${t.name}: output 应该是对象，实际 ${typeof o}`)
+      continue
+    }
+    if (typeof o.render !== 'function') {
+      problems.push(`${t.name}: output.render 必须是个函数`)
+    }
+    if (o.presentationMeta !== undefined && typeof o.presentationMeta !== 'function') {
+      problems.push(`${t.name}: output.presentationMeta 如果写了必须是函数`)
+    }
+  }
+
+  assert.deepEqual(problems, [],
+    `有工具缺 output，DSH 会拒绝注册它（而且前面的会一起回滚，等于全灭）：\n  `
+    + problems.join('\n  '))
 })
 
 test('关键参数存在，且 required 标记正确', async () => {
