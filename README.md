@@ -134,6 +134,42 @@ python orch_setup.py
 
 ### 装完
 
+### 装完先验一下（别急着重启）
+
+```bash
+python orch_live.py
+```
+
+它验三层：
+
+```
+① 安装链路
+   · node_modules 里有 junction
+   · dsh.profile.bundles 里有登记
+   （只做 junction 不写 bundles = 插件不加载，工具一个都不出现）
+
+② 模块真能加载
+   · 真的 import 插件、跑 apply()
+   · 断言 11 个工具都注册、每个都有合法 output
+   （output 缺失会让 DSH throw，前面注册的一起回滚 → 全灭）
+
+③ 启动日志
+   · boot.log 里没有 dsh-orch 的错误
+```
+
+**全过再去重启 DSH。** 没全过它会告诉你是哪一层、怎么修。
+
+**为什么这步不是「多一层保险」，而是必须做的：**
+
+三套静态自检（契约测试 / 体检 / 端到端）全绿、但装进 DSH 后**一个工具都没有**的情况真的发生过。
+原因是三个工具漏了 `output` 字段 —— DSH 强制要求它，缺了会 throw，
+而前面注册的一起回滚，cordis 把异常吞掉，用户在界面上看到的就是「什么都没有」。
+
+静态检查看不出这个（它们用假 ctx 调 register，不检查 output）。
+`orch_live.py` 第 ② 层真的跑 apply()，能抓到。
+
+---
+
 重启 DSH，然后问它：
 
 > 列出你能用的 orch 工具
@@ -696,7 +732,7 @@ python python/orch_panel.py --port 9000
 ## 开发
 
 ```bash
-node --test tests/contract.test.mjs tests/examples.test.mjs   # 15 个测试
+node --test tests/contract.test.mjs tests/examples.test.mjs   # 18 个测试
 node scripts/verify-package.mjs                                # 发布包检查
 python -m compileall -q python                                 # Python 语法
 ```

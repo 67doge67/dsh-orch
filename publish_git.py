@@ -302,7 +302,7 @@ def main():
         '- 视觉：本地 qwen3-vl 优先，无本地则自动降级云端\n'
         '- 槽位可自由定义 / 替换 / 交换（@引用，防循环）\n'
         '- 一条命令安装（orch_setup.py）+ 插件自检（orch_doctor.py）\n'
-        '- 17 个 Node 测试 + 端到端 10 项 + 体检 32 项'
+        '- 18 个 Node 测试 + 端到端 10 项 + 体检 34 项'
     )
 
     if not do_commit(msg, dry=a.dry_run):

@@ -747,6 +747,74 @@ def check_hygiene():
     else:
         add(cat, '文件末尾都有换行', True)
 
+
+
+# ============================================================
+# 11. 文档里写的测试数 / 体检项数 和实际一致
+# ============================================================
+def check_counts_docs():
+    """README 说「N 个测试」、publish_git 说「N 个测试 + M 项体检」，
+    这些数字要和实际跑出来的一致。
+
+    为什么加这条（2026-11-28 评审指出）：
+        check_tool_count_docs 只查「N 个工具」，不查「N 个测试」。
+        README 说 15、publish_git 说 17、实际 18 —— 三处全不对。
+        「文档里的数字」这一类应该统一管，不该分工具数 / 测试数 / 体检数。
+    """
+    cat = '文档一致性'
+
+    # 数测试：从 test 文件里数 test( 调用
+    import re as _re
+    n_tests = 0
+    for f in ('contract.test.mjs', 'examples.test.mjs'):
+        p = os.path.join(HERE, 'tests', f)
+        if not os.path.exists(p):
+            continue
+        c = io.open(p, encoding='utf-8', errors='replace').read()
+        # 只数顶层的 test( 调用（行首或缩进后有 test(）
+        n_tests += len(_re.findall(r'^\s*test\(', c, _re.M))
+
+    # 数体检项：本次运行的 add() 次数 = len(RESULTS)
+    n_checks = len(results)
+
+    # 扫文档里的说法
+    bad = []
+    PAT = _re.compile(r'(\d+)\s*个(?:\s*Node)?\s*测试|测试\s*(\d+)\s*个')
+    PAT2 = _re.compile(r'体检\s*(\d+)\s*项')
+
+    for root, dirs, files in os.walk(HERE):
+        dirs[:] = [d for d in dirs
+                   if d not in ('.git', '__pycache__', 'node_modules')]
+        for f in files:
+            if not f.endswith(('.md', '.py', '.json')):
+                continue
+            p = os.path.join(root, f)
+            if os.path.basename(p) == 'orch_doctor.py':
+                continue    # 跳过自己（里面有说明性的数字）
+            rel = os.path.relpath(p, HERE)
+            try:
+                t = io.open(p, encoding='utf-8', errors='replace').read()
+            except Exception:
+                continue
+            for m in PAT.finditer(t):
+                n = int(m.group(1) or m.group(2))
+                if n != n_tests:
+                    ln = t[:m.start()].count('\n') + 1
+                    bad.append('%s:%d 说 %d 个测试（实际 %d）'
+                               % (rel, ln, n, n_tests))
+            for m in PAT2.finditer(t):
+                n = int(m.group(1))
+                # 体检项数每次可能变（加检查就变），所以允许「>= 30」这种模糊说法
+                if n < n_checks - 2:
+                    ln = t[:m.start()].count('\n') + 1
+                    bad.append('%s:%d 说 %d 项体检（实际 %d）'
+                               % (rel, ln, n, n_checks))
+
+    add(cat, '文档里的测试数 / 体检项数和实际一致', not bad,
+        '; '.join(bad[:4]) if bad else '测试 %d 个 / 体检 %d 项'
+        % (n_tests, n_checks),
+        '改完测试或体检项后，同步改文档里的数字')
+
 def main():
     ap = argparse.ArgumentParser(description='dsh-orch 自检')
     ap.add_argument('--quick', action='store_true',
@@ -770,6 +838,7 @@ def main():
     check_tool_count_docs()
     check_inline_guard()
     check_hygiene()
+    check_counts_docs()
 
     if a.json:
         print(json.dumps(results, ensure_ascii=False, indent=2))

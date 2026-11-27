@@ -80,7 +80,8 @@ DEFAULTS = {
             'fallback': '',
             'label': '评审员（判断产物对不对）',
             'note': '这个岗位要有判断力。建议用你能拿到的较强模型。'
-                    '没配的话 orch_gate 会直接报「槽位是空的」。',
+                    '没配的话 orch_gate 会抛 SlotNotConfigured，'
+            '明确告诉你「这是槽位空的，不是模型不存在」。',
         },
         'triage': {
             'model': '',
@@ -281,6 +282,38 @@ def slot(name, _depth=0, _seen=None):
         return slot(ref, _depth + 1, seen)
 
     return v
+
+
+
+
+class SlotNotConfigured(Exception):
+    """槽位没配。跟「模型不存在」分开报 —— 这两个的解法完全不同。"""
+    pass
+
+
+def require_slot(name):
+    """取槽位模型；没配就抛 SlotNotConfigured（而不是返回 None 让调用方兜底）。
+
+    为什么要有这个（2026-11-28，评审指出 README 承诺了但代码没做）：
+
+        README 写「没填会怎样：调工具时报『槽位是空的，请配置』」，
+        但 slot() 只返回 None，调用方兜底成了 'your-model' ——
+        用户会看到一个「模型不存在」的错，然后去查模型名，
+        而真正的问题是「槽位是空的」。**两种错的解法完全不同，不能混。**
+
+    用法：
+        model = require_slot('gatekeeper')   # 没配就抛，调用方不用判 None
+    """
+    m = slot(name)
+    if not m:
+        raise SlotNotConfigured(
+            '槽位 %r 是空的 —— 还没配模型。\n'
+            '  这不是「模型不存在」，是「你没告诉它用哪个」。\n'
+            '  解法：\n'
+            '    ① python orch_setup.py --fill   （按你有的 API key 自动填）\n'
+            '    ② 或手改 ~/.dsh/orch-config.json 的 slots.%s.model\n'
+            '    ③ 或在面板「岗位」页点着选' % (name, name))
+    return m
 
 
 def slot_fallback(name, _depth=0, _seen=None):

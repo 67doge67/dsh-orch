@@ -69,7 +69,12 @@ def _slot_model():
             return m
     except Exception:
         pass
-    return 'your-model'      # 最后兜底
+    # 最后兜底：不再返回假模型名（2026-11-28 评审指出）
+    #
+    # 原来 return 'your-model' —— 用户会看到一个「模型不存在」的错，
+    # 然后去查模型名，而真正的问题是「槽位是空的」。
+    # 两种错的解法完全不同，不能混。
+    return _cfg.require_slot('gatekeeper')
 
 
 def _slot_fallback():
