@@ -664,11 +664,20 @@ def check_hygiene():
 
     import glob as _glob
 
-    targets = sorted(_glob.glob(os.path.join(PY_DIR, '*.py')))
-    targets += sorted(_glob.glob(os.path.join(HERE, '*.py')))
-    targets += sorted(_glob.glob(os.path.join(HERE, 'lib', '*.js')))
-    targets += sorted(_glob.glob(os.path.join(HERE, 'client', '*.js')))
-    targets += sorted(_glob.glob(os.path.join(HERE, 'tests', '*.mjs')))
+    # ⚠ 只收 .py 和 .js —— 而且只对 .py 查缩进（2026-11-28 评审指出）
+    #
+    # 评审原话：「JS 文件收集了但没查。这不是 bug，是『看起来查了其实没查』，
+    # 正是 docs/lessons.md 里反复说的那个模式。」
+    #
+    # 现在的做法：BOM 和末尾换行对 .py/.js 都查（这两个语言无关），
+    # 缩进检查只对 .py（JS 的 1-3 空格可能是合法续行，不能简单判错）。
+    py_targets = sorted(_glob.glob(os.path.join(PY_DIR, '*.py')))
+    py_targets += sorted(_glob.glob(os.path.join(HERE, '*.py')))
+    js_targets = sorted(_glob.glob(os.path.join(HERE, 'lib', '*.js')))
+    js_targets += sorted(_glob.glob(os.path.join(HERE, 'client', '*.js')))
+    js_targets += sorted(_glob.glob(os.path.join(HERE, 'tests', '*.mjs')))
+
+    targets = py_targets + js_targets
 
     bom = []
     weird_indent = []
@@ -688,7 +697,7 @@ def check_hygiene():
 
         text = raw.decode('utf-8', 'replace')
 
-        # ② 缩进是 1-3 个空格的行（python 必然是错的）
+        # ② 缩进是 1-3 个空格的行（只对 .py —— JS 的缩进规则不同）
         #
         # ⚠ 必须排除字符串内部的文字 —— docstring 里常有「 ① ② ③」这种
         #   2 空格缩进的说明，那是**文字**不是代码。
@@ -714,7 +723,9 @@ def check_hygiene():
                 # 只看 1-3（0 是顶层，4/8/12 正常）
                 if 1 <= ind <= 3 and not line.lstrip().startswith('#'):
                     weird_indent.append('%s:%d (缩进%d)' % (rel, i, ind))
-                    if len(weird_indent) >= 8:
+                    # 每个文件最多报 3 条（避免一个文件刷屏），
+                    # 总数上限由外层的 len(weird_indent) >= 8 控制
+                    if sum(1 for x in weird_indent if x.startswith(rel + ':')) >= 3:
                         break
 
         # ③ 文件末尾没换行

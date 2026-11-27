@@ -35,6 +35,7 @@ import io
 import json
 import os
 import re
+import re
 import subprocess
 import sys
 
@@ -44,7 +45,24 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PKG_NAME = 'dsh-orch'
 INDEX_JS = os.path.join(HERE, 'lib', 'index.js')
 
-EXPECTED_TOOLS = 11
+# 工具数量不写死 —— 从 lib/index.js 里数出来（2026-11-28 评审指出）
+#
+# 评审原话：「三处独立维护工具数量（contract.test / orch_live / orch_doctor），
+# 加新工具时要改三处，漏一处就出现『体检绿但 live 红』或反过来。」
+#
+# 所以：这里动态数，不硬编码。
+def count_expected_tools():
+    """从 lib/index.js 数出工具数。"""
+    try:
+        js = io.open(INDEX_JS, encoding='utf-8').read()
+    except Exception:
+        return 0
+    n1 = set(re.findall(r"ctx\.tools\.register\(\{\s*name:\s*'(orch_\w+)'", js))
+    n2 = set(re.findall(r"makeCheckTool\(\s*'(orch_\w+)'", js))
+    return len(n1 | n2)
+
+
+EXPECTED_TOOLS = count_expected_tools()
 
 results = []
 
@@ -227,6 +245,7 @@ try {
 ''' % (json.dumps(INDEX_JS.replace('\\', '/')), EXPECTED_TOOLS)
 
     tmp = os.path.join(HERE, '.live-test.mjs')
+    keep_tmp = False    # 失败时设 True，保留脚本供排查
     try:
         io.open(tmp, 'w', encoding='utf-8').write(test_js)
         r = subprocess.run([node, tmp], capture_output=True, timeout=120)
@@ -244,9 +263,13 @@ try {
                 continue
 
         if data is None:
+            # ⚠ 这里不删临时文件（2026-11-28 评审指出）：
+            #   原来说「手工跑 node .live-test.mjs」，但 finally 会把它删掉，
+            #   用户去跑的时候文件已经没了 —— 提示无效。
             add('模块能加载', False,
                 'node 没有输出 JSON。stderr: ' + err[:150],
-                '手工跑：node ' + tmp)
+                '临时脚本保留了：node ' + tmp)
+            keep_tmp = True
             return
 
         if data.get('stage') == 'import':
@@ -281,10 +304,11 @@ try {
                 print('    ' + '  '.join(x.ljust(16) for x in names[i:i+3]))
 
     finally:
-        try:
-            os.remove(tmp)
-        except Exception:
-            pass
+        if not keep_tmp:
+            try:
+                os.remove(tmp)
+            except Exception:
+                pass
 
 
 # ============================================================

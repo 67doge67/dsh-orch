@@ -242,23 +242,20 @@ async function discoverPanelUrl() {
         if (old) old.remove()
         const f = document.createElement('iframe')
         f.title = '编排面板'
- // 先探测实际端口，再加载（2026-11-28）：
- // 面板可能不在 8765（被占时会 +1），所以不能直接塞写死的地址。
-  discoverPanelUrl().then((found) => {
-    if (!found) {
- // 一个端口都没探到 → 显示提示
-      const hint = document.getElementById('orch-panel-hint')
-      if (hint) {
-        hint.style.display = 'block'
-        hint.innerHTML = '<div>编排面板服务好像没起来（试过 '
-          + PANEL_PORT_CANDIDATES.join(' / ') + ' 这几个端口）。</div>'
-          + '<div style="margin-top:6px;font-size:12px;opacity:.75">'
-          + '起面板：<code>python python/orch_panel.py</code></div>'
-      }
-      return
-    }
-    f.src = PANEL_URL + '?t=' + Date.now()
-  })
+          // 先探测实际端口，再加载（2026-11-28）：
+          // 面板可能不在 8765（被占时会 +1），所以不能直接塞写死的地址。
+          discoverPanelUrl().then((found) => {
+            if (!found) {
+              // 一个端口都没探到 → 显示提示
+              // （2026-11-28 修：原来找 document.getElementById('orch-panel-hint')，
+              //  但全文件没有这个元素 —— 提示永远不显示。改成和 showOfflineHintIn 一致。）
+              f.remove()
+              showOfflineHintIn(host)
+              fabBadge(false)
+              return
+            }
+            f.src = PANEL_URL + '?t=' + Date.now()
+          })
         f.style.opacity = '0'
         f.addEventListener('load', () => {
           f.style.opacity = '1'
@@ -325,32 +322,20 @@ async function discoverPanelUrl() {
       }
 
  // ── 状态徽标（有任务在跑就脉冲 + 显示数量）──────────────
-      function refreshBadge() {
-        if (!fab) return
- // 用 no-cors 探一下服务在不在（拿不到内容也能知道连不连得上）
-        fetch(PANEL_URL + 'api/status', { cache: 'no-store' })
-          .then((r) => r.json())
-          .then((d) => {
-            const n = d && d.tasks ? Object.keys(d.tasks).length : 0
-            fab.classList.toggle('live', n > 0)
-            const el = fab.querySelector('.n')
-            if (el) el.textContent = n > 0 ? String(n) : ''
-            fab.title = n > 0 ? (n + ' 个任务在跑') : '编排面板（当前没有任务）'
-            fab.dataset.online = '1'
-          })
-          .catch(() => {
- // ⚠ 这里不能当成「服务挂了」——跨域请求失败和真挂了在浏览器里
- // 表现一样（都是 catch）。之前就这样误判过：
- // DSH 在 58285，面板在 8765，CORS 没配好 → fetch 被拦 →
- // 弹「服务没起来」，其实服务好好的。
- // 现在：只在徽标上保持「未知」，真正的离线判断交给 iframe 的 onerror。
-            fab.classList.remove('live')
-            const el = fab.querySelector('.n')
-            if (el) el.textContent = ''
-            fab.title = '编排面板（状态未知，点开看看）'
-            fab.dataset.online = 'unknown'
-          })
-      }
+      function refreshBadge() {  // 先确保 PANEL_URL 是对的（2026-11-28 评审指出）：
+  //   原来 refreshBadge 直接用模块级 PANEL_URL（初始 8765），
+  //   而 discoverPanelUrl 是异步更新的 → 首次调用可能还在探 8765。
+  //   同一个跨域问题，badge 说 unknown、iframe 说 offline，两处结论打架。
+  discoverPanelUrl().then(() => {
+    fetch(PANEL_URL + 'api/status', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((d) => { applyBadge(d) })
+      .catch(() => {
+        fab.dataset.online = 'unknown'
+      })
+  })
+}
+
 
  // ── FAB ──────────────────────────────────────────────────
       function buildFab() {

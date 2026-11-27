@@ -571,18 +571,39 @@ def do_add_bundles(dsh, prof, dry=False):
     # ① dependencies（DSH 加载的第一个条件）
     deps = d.setdefault('dependencies', {})
     link_val = 'link:%s' % HERE.replace(os.sep, '/')
-    if deps.get(PKG_NAME) != link_val:
-        if dry:
-            print('  要改 dependencies: %s = %r' % (PKG_NAME, link_val))
-        else:
-            deps[PKG_NAME] = link_val
-            changed_deps = True
+    need_deps = deps.get(PKG_NAME) != link_val
 
     # ② dsh.profile.bundles（第二个条件）
-    if PKG_NAME in bundles:
-        if not dry and deps.get(PKG_NAME) == link_val:
-            ok('dependencies 和 bundles 都已经有 %s 了' % PKG_NAME)
-            return True
+    need_bundles = PKG_NAME not in bundles
+
+    # 两个都已经有 → 直接返回（dry 也要返回 True，因为「不需要改」是正确结论）
+    if not need_deps and not need_bundles:
+        ok('dependencies 和 bundles 都已经有 %s 了' % PKG_NAME)
+        return True
+
+    if dry:
+        print('  要改: %s' % p)
+        if need_deps:
+            print('    dependencies[%r] = %r' % (PKG_NAME, link_val))
+        if need_bundles:
+            print('    dsh.profile.bundles 末尾加 %r（现在 %d 项）'
+                  % (PKG_NAME, len(bundles)))
+        return True
+
+    # 真正写盘（dry 分支已经在上面 return 了，这里不可能是 dry）
+    bak = _backup_profile_pkg(p)
+    print('  ✓ 已备份: %s' % bak)
+
+    if need_deps:
+        deps[PKG_NAME] = link_val
+        ok('dependencies 写了 %s = %r' % (PKG_NAME, link_val))
+    if need_bundles:
+        bundles.append(PKG_NAME)
+        ok('bundles 加了 %s（现在 %d 项）' % (PKG_NAME, len(bundles)))
+
+    io.open(p, 'w', encoding='utf-8', newline='\n').write(
+        json.dumps(d, ensure_ascii=False, indent=2))
+    return True
 
     if dry:
         print('  要改: %s' % p)
@@ -590,14 +611,7 @@ def do_add_bundles(dsh, prof, dry=False):
         print('       （现在有 %d 项）' % len(bundles))
         return True
 
-    bak = _backup_profile_pkg(p)
-    print('  ✓ 已备份: %s' % bak)
 
-    bundles.append(PKG_NAME)
-    io.open(p, 'w', encoding='utf-8').write(
-        json.dumps(d, ensure_ascii=False, indent=2))
-    ok('bundles 加了 %s（现在 %d 项）' % (PKG_NAME, len(bundles)))
-    return True
 
 
 def do_remove_bundles(dsh, prof):
