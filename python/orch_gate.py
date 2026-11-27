@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """orch_gate.py —— 评审员（门卫）
 
-设计来源：府主 2026-11-27 的原话
+设计来源：项目负责人 2026-11-27 的原话
 > 「靠流程来让 AI 知道要干什么事情，而不是全部都机械地来做。
 >   评审员本来每次都是一个新的对话。
 >   他在干这件事情之前，他就有提示词告诉他他要干的事情是什么。」
@@ -52,7 +52,7 @@ except Exception:
     LLM = os.path.join(DSH_HOME, 'tools', 'llm_chat.py')
 
 # 评审员**不是固定模型**，是「槽位」里坐着的人。
-# 换人改 ~/.dsh/orch-slots.json，不改代码（府主 2026-11-27 的要求）。
+# 换人改 ~/.dsh/orch-slots.json，不改代码（项目负责人 2026-11-27 的要求）。
 def _slot_model():
     # 岗位槽位：改 ~/.dsh/orch-config.json，不改代码
     try:
@@ -245,7 +245,7 @@ def call_gatekeeper(artifact_text, purpose, model=DEFAULT_GATEKEEPER,
     user_msg.append('## 要评审的产物\n')
     user_msg.append('```\n' + artifact_text + '\n```\n')
     user_msg.append('## 它该干什么\n')
-    user_msg.append(purpose or '（府主没说明它该干什么 —— 如果缺这个我没法判断，请说明）')
+    user_msg.append(purpose or '（项目负责人没说明它该干什么 —— 如果缺这个我没法判断，请说明）')
     if extra_context:
         user_msg.append('\n## 额外背景\n' + extra_context)
 

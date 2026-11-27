@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 r"""orch_vision.py —— 看图 / 看视频（插件自带的视觉管道）
 
-为什么单独写，不借 DSH 的 llm_chat.py（2026-11-27，府主定）：
+为什么单独写，不借 DSH 的 llm_chat.py（2026-11-27，项目负责人定）：
     「能保证稳定可靠，全依赖插件就行」
     llm_chat.py 是 DSH 的东西，会变；而且它根本不支持图片
     （实测 image_url / base64 / image 出现 0 次）。
@@ -456,7 +456,7 @@ def run_one(model_spec, text, images, mime, timeout, max_tokens):
     r['provider'] = provider
     r['model'] = model
 
-    # ---- 打「仅供参考」标记（2026-11-27 加，府主的要求）----
+    # ---- 打「仅供参考」标记（2026-11-27 加，要求）----
     # 为什么要打：读这段文字的是另一个模型（外包工），
     # 它会把文字当事实。本地小模型的误差会顺着传下去。
     is_local = _is_local_backend(provider, info['base'])

@@ -443,7 +443,7 @@
     }
   ],
   "routing_policy": {
-    "set_by": "府主",
+    "set_by": "项目负责人",
     "at": "2026-11-27 20:30",
     "quote": "「我觉得不是那种非常非常困难的事情，就交给 febo 或者 SOL 这种模型就好，用不着找 oppos 和 astra。」",
     "rule": {

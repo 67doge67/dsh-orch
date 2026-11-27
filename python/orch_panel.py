@@ -162,7 +162,7 @@ PAGE = r'''<!DOCTYPE html>
   <!-- ===== 状态页 ===== -->
   <div id="page-status">
 
-    <!-- 对话模式开关（府主要求：界面能切） -->
+    <!-- 对话模式开关（项目负责人要求：界面能切） -->
     <div class="card" style="padding:14px 18px;margin:12px 0">
       <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
         <span style="font-size:13px;color:#b6bdcb">对话模式</span>
@@ -1001,7 +1001,7 @@ tick(); setInterval(tick, 2000);
 # ---------------------------------------------------------------------------
 # 用量统计（读 ~/.dsh/llm-usage.log）
 #
-# 府主的要求：「我们调用的模型里面哪个用了多少 token，放到用户界面那里」
+# 要求：「我们调用的模型里面哪个用了多少 token，放到用户界面那里」
 #
 # 数据来自 llm_chat.py 的 _log_usage()，每次调用记一行：
 #   {at, provider, model, in, out, total}
@@ -1290,7 +1290,7 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 if ok:
                     # 加完直接走完全流程：探针 → 机械生成评论 → 归档。
-                    # 为什么同步做：府主要「加进去就被评估、自动归位」。
+                    # 为什么同步做：项目负责人要「加进去就被评估、自动归位」。
                     # 让用户等一下（快模型 5 秒，慢的 60-100 秒），
                     # 比「加完显示待评估、还要人来评」强。
                     prov = data.get('provider', '')

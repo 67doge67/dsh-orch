@@ -484,7 +484,7 @@ def set_review(provider, model_id, position='', comment='',
 def list_pending():
     """报告「需要看一眼」的模型 —— 不是「等你来评估」。
 
-    设计原则（府主定的）：软件自己驱动，不靠外部约束。
+    设计原则（定下的）：软件自己驱动，不靠外部约束。
 
     所以这里只报两类**真的异常**：
       ① probeFailed      探针自己没跑起来（网络/脚本故障，不是模型的错）
