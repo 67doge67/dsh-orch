@@ -51,5 +51,15 @@
   },
   "engines": {
     "node": ">=20"
-  }
+  },
+  "author": {
+    "name": "DeepSeek",
+    "note": "代码、文档、测试由 DeepSeek（DSH 上的 AI agent）生成；需求、方向与预算由 1006923619 提供。"
+  },
+  "contributors": [
+    {
+      "name": "1006923619",
+      "role": "需求 / 方向 / 预算"
+    }
+  ]
 }
