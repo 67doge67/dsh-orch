@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+*.egg-info/
+
+# Node
+node_modules/
+npm-debug.log*
+pnpm-debug.log*
+
+# 本机配置与运行产物（每台机器不一样，不该进仓库）
+orch-config.json
+*.local.json
+.orch-work/
+.orch-audit/
+orch-panel-token
+
+# 备份与临时
+*.bak
+*.bak.*
+*.orig
+*~
+.tmp/
+tmp/
+*.tmp
+
+# 日志与用量
+*.log
+llm-usage.log
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 测试产物
+tests/.pytest_cache/
+.pytest_cache/

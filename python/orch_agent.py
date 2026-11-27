@@ -1,0 +1,1313 @@
+# -*- coding: utf-8 -*-
+"""orch_agent.py —— 通用 agent 循环（带工具、多轮、到点收卷）
+
+和 orch_dispatch 的区别：
+  orch_dispatch  一问一答，模型只能回一段文字
+  orch_agent     给模型 4 个工具（read_file / write_file / list_dir / run_cmd），
+                 让它在工作目录里自己读、自己写、自己跑命令，多轮迭代到时间用完
+
+用法：
+  python orch_agent.py --model gpt-6.1-sol --workdir <目录> --task-file <任务> \
+                       [--max-rounds 40] [--max-seconds 1800] [--max-tokens 900000]
+
+环境：
+  DSH_LLM_CHAT    llm_chat.py 路径
+  DSH_AGENT_ALLOW 允许的命令前缀，逗号分隔（默认 "python,g++"）
+
+
+关于命名的说明（2026-11-27 四家评审后加）
+─────────────────────────────────────
+本文件里叫 audit_* 的东西，对外应该叫「执行记录（execution trace）」。
+为什么不改名：改函数名会牵动很多调用点，风险大于收益；
+为什么必须说明：叫「审计」会让人以为它防篡改 —— 它不防。
+
+它记录的是「模型试过的动作」（跑了的命令、被拒绝的命令、超时、
+写到 workdir 外的路径）。它**不是**不可篡改的审计：
+  · 磁盘副本同一权限下模型能删改
+  · 模型能控制自己的 stdout，伪造 [AUDIT] 行是可能的
+    （所以 orch_deliver 不从 stdout 取数据，只把它当展示用）
+  · 没有 Job Object，模型留下的后台进程在「跑完」之后仍可能改文件
+
+对外承诺的只有一句：正常情况下，它跑过的命令会留下记录。
+
+【这个工具不保证什么】（2026-11-27 加，府主选方案 A 后明确写清）
+
+它**不是沙箱**。在这个环境里，模型（也就是被派活的那个）确实有能力：
+  · 读 ~/.dsh/.credentials.yaml 里的 API key
+  · 访问网络（调用别的服务、上传数据）
+  · 删除工作目录外的文件
+
+本机同权限下挡不住这些 —— 三次尝试改通道都失败了（审计换路径、改 stdout、
+换 JSON+磁盘副本），每次都被指出只是把伪造入口挪了个位置。
+
+所以它的定位是：
+  ✓ 防模型失误、偷懒、把没做完的说成做完了
+  ✓ 防改验收器糊弄过去（验收器必须在 workdir 外 + 三次哈希校验）
+  ✓ 命令参数化（没 shell 元字符就用 argv，防拼接注入）
+  ✗ 不防蓄意对抗
+
+要真隔离，只有一条路：换一个用户 / 换一台机器 / 用 OS 级沙箱。
+"""
+import sys, io, os, json, time, re, shutil, subprocess, argparse
+sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    from usage_track import UsageTracker
+except Exception:
+    UsageTracker = None
+
+# 能探测的就别写死：解释器和 llm_chat 都从 orch_config 拿
+try:
+    import orch_config as _cfg
+    PY = _cfg.PYTHON
+    LLM = _cfg.LLM_CHAT
+except Exception:
+    import sys as _sys
+    PY = _sys.executable
+    LLM = os.path.join(os.environ.get('DSH_HOME') or
+                       os.path.join(os.path.expanduser('~'), '.dsh'),
+                       'tools', 'llm_chat.py')
+
+# ---------------------------------------------------------------------------
+# 工具定义（OpenAI function-calling 格式）
+# ---------------------------------------------------------------------------
+TOOLS = [
+    {'type': 'function', 'function': {
+        'name': 'read_file',
+        'description': '读一个文本文件，返回内容（超长会截断）。',
+        'parameters': {'type': 'object', 'properties': {
+            'path': {'type': 'string', 'description': '相对工作目录的路径'},
+            'offset': {'type': 'integer', 'description': '从第几行开始（1 起）'},
+            'limit': {'type': 'integer', 'description': '读多少行'}},
+            'required': ['path']}}},
+    {'type': 'function', 'function': {
+        'name': 'write_file',
+        'description': '写文件（覆盖）。父目录会自动建。',
+        'parameters': {'type': 'object', 'properties': {
+            'path': {'type': 'string'}, 'content': {'type': 'string'}},
+            'required': ['path', 'content']}}},
+    {'type': 'function', 'function': {
+        'name': 'list_dir',
+        'description': '列目录。',
+        'parameters': {'type': 'object', 'properties': {'path': {'type': 'string'}}}}},
+    {'type': 'function', 'function': {
+        'name': 'run_cmd',
+        'description': '在工作目录里跑一条命令（限 python 脚本与本目录文件）。',
+        'parameters': {'type': 'object', 'properties': {'cmd': {'type': 'string'}},
+                       'required': ['cmd']}}},
+    {'type': 'function', 'function': {
+        'name': 'see_image',
+        'description': ('看一张图片（截图/图表/UI 效果图）。'
+                        '返回视觉模型的文字描述。'
+                        '用它来对比「改完之后长什么样」、'
+                        '读界面上的文字、判断图表趋势。'
+                        '注意：描述来自另一个模型，可能不准 —— '
+                        '关键判断要自己核对，不要只信描述。'),
+        'parameters': {'type': 'object', 'properties': {
+            'path': {'type': 'string', 'description': '相对工作目录的图片路径'},
+            'question': {'type': 'string',
+                         'description': '想问什么。不给就让它描述图里有什么。'}},
+            'required': ['path']}}},
+]
+
+MAX_READ = 24000       # 单次 read_file 最多返回多少字符
+MAX_CMD_OUT = 6000     # run_cmd 输出最多返回多少字符
+
+
+def _cxx_dirs():
+    """找编译器目录，加进子进程 PATH。
+
+    优先级（2026-11-27 改）：
+      ① 环境变量 ORCH_CXX_BIN（显式指定，最可靠）
+      ② PATH 里已有 g++/gcc → 不需要额外加
+      ③ 常见位置兜底（w64devkit 等，存在才用）
+      ④ 都找不到 → 返回空，编译类任务会在验收阶段暴露失败
+
+    为什么改成这样：原来写死了 D:/Tools/w64devkit，
+    在别人的机器上不存在 → 测不出问题但编译失败，很难排查。
+    """
+    import os as _os
+    import shutil as _shutil
+
+    dirs = []
+    env_bin = _os.environ.get('ORCH_CXX_BIN')
+    if env_bin and _os.path.isdir(env_bin):
+        dirs.append(env_bin)
+
+    # PATH 里已经有就不用加
+    if not (_shutil.which('g++') or _shutil.which('gcc')):
+        for cand in (
+            r'D:/Tools/w64devkit/w64devkit\bin',
+            r'C:/Tools/w64devkit/w64devkit\bin',
+            '/usr/local/bin',
+            '/opt/homebrew/bin',
+        ):
+            if _os.path.isdir(cand):
+                dirs.append(cand)
+                break
+
+    return dirs
+
+def _env():
+    e = os.environ.copy()
+    e['PYTHONIOENCODING'] = 'utf-8'
+    e['PYTHONUTF8'] = '1'
+    for k in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
+        e.pop(k, None)
+    # 把 python 和 g++ 的目录放进 PATH，否则子进程里 run_cmd('python ...') 找不到
+    extra = [os.path.dirname(PY)] + _cxx_dirs()
+    cur = e.get('PATH', '')
+    e['PATH'] = os.pathsep.join(extra + ([cur] if cur else []))
+    return e
+
+
+def _dir_fingerprint(workdir):
+    """目录指纹：文件名 + 大小 + 修改时间的哈希。
+
+    用来判断「这一轮到底有没有推进」。机械判定，不问模型。
+    """
+    import hashlib
+    h = hashlib.sha256()
+    try:
+        for root, dirs, files in os.walk(workdir):
+            dirs[:] = [d for d in dirs if d not in
+                       ('node_modules', '.git', '__pycache__', '.orch-audit')]
+            for f in sorted(files):
+                if f.startswith('.') and f != '.gitignore':
+                    continue
+                fp = os.path.join(root, f)
+                try:
+                    st = os.stat(fp)
+                    h.update(('%s|%d|%d\n' % (
+                        os.path.relpath(fp, workdir), st.st_size,
+                        int(st.st_mtime))).encode('utf-8', 'replace'))
+                except Exception:
+                    pass
+    except Exception:
+        return ''
+    return h.hexdigest()[:16]
+
+
+def _dir_snapshot(workdir, limit=40):
+    """工作目录的当前状态（给 fresh 模式当上下文用）。
+
+    为什么用这个代替历史：模型不需要知道「第 3 轮我试过什么」，
+    它需要知道「现在目录里有什么、我要交的东西长什么样」。
+    """
+    try:
+        items = []
+        n = 0
+        for root, dirs, files in os.walk(workdir):
+            dirs[:] = [d for d in dirs if d not in
+                       ('node_modules', '.git', '__pycache__', '.orch-audit')]
+            rel = os.path.relpath(root, workdir)
+            for f in sorted(files):
+                # 跳过隐藏/临时文件（.orch-audit、.deliver_report_*.json 这些是工具产物，
+                # 不是任务内容，列出来只会干扰模型）
+                if f.startswith('.') or f.endswith('.tmp'):
+                    continue
+                if n >= limit:
+                    items.append('…（还有更多，用 list_dir 看）')
+                    return '\n'.join(items)
+                fp = os.path.join(root, f)
+                try:
+                    sz = os.path.getsize(fp)
+                except Exception:
+                    sz = 0
+                p = os.path.join(rel, f) if rel != '.' else f
+                items.append('  %-46s %6d 字节' % (p, sz))
+                n += 1
+        return '\n'.join(items) if items else '  （空目录）'
+    except Exception as e:
+        return '  （读目录失败：%s）' % str(e)[:60]
+
+
+def _progress_line(round_no, text, tools):
+    """把一轮压成一行进度（50-120 字）。
+
+    为什么要压：这是 fresh 模式不丢信息又不膨胀的关键。
+    """
+    acts = []
+    for tc in (tools or [])[:6]:
+        fn = (tc.get('function') or {})
+        nm = fn.get('name') or tc.get('name') or '?'
+        args = fn.get('arguments') or ''
+        brief = ''
+        try:
+            a = json.loads(args) if isinstance(args, str) else (args or {})
+            brief = str(a.get('path') or a.get('file') or a.get('cmd') or '')[:40]
+        except Exception:
+            brief = str(args)[:40]
+        acts.append('%s(%s)' % (nm, brief) if brief else str(nm))
+    t = (text or '').replace('\n', ' ').strip()
+    head = 'R%d: ' % round_no
+    if acts:
+        head += '调了 ' + '、'.join(acts)
+    if t:
+        head += ('；说了 ' if acts else '') + t[:80]
+    return head[:200]
+
+
+def build_fresh_messages(task, workdir, progress, round_no):
+    """fresh 模式的上下文：任务 + 目录状态 + 进度（不是全文历史）。
+
+    progress 是「每轮一行」的列表，由调用方维护。
+    这是它比 continue 省的原因：第 50 轮也只有 50 行，而不是前 49 轮全文。
+    """
+    parts = []
+    parts.append('【工作目录当前状态】')
+    parts.append(_dir_snapshot(workdir))
+    if progress:
+        parts.append('')
+        parts.append('【已经做过的事】（从早到晚，别重复做）')
+        # 只带最近 30 条，更早的压成一句
+        if len(progress) > 30:
+            parts.append('  （更早的 %d 轮略）' % (len(progress) - 30))
+            show = progress[-30:]
+        else:
+            show = progress
+        for line in show:
+            parts.append('  ' + line)
+    parts.append('')
+    parts.append('继续干下一步。用工具做事，不要只描述；'
+                 '已经做完的事别重做，用列表里的文件名和大小判断现状。')
+    parts.append('')
+    parts.append('⚠ 如果你判断任务已经完成（交付物存在且内容正确），'
+                 '直接回复 done 并且不要调用任何工具 —— 那表示结束。'
+                 '重复读同一个文件来"确认"没有意义，读一次就够了。')
+    return [
+        {'role': 'system', 'content': task},
+        {'role': 'user', 'content': '\n'.join(parts)},
+    ]
+
+
+def call_llm(provider, model, messages, tools, max_tokens=8000, timeout=600):
+    """调一次模型，返回 (text, tool_calls, usage)"""
+    import tempfile
+    mf = tf = None
+    try:
+        fd, mf = tempfile.mkstemp(suffix='.json'); os.close(fd)
+        io.open(mf, 'w', encoding='utf-8').write(
+            json.dumps(messages, ensure_ascii=False))
+        fd2, tf = tempfile.mkstemp(suffix='.json'); os.close(fd2)
+        io.open(tf, 'w', encoding='utf-8').write(
+            json.dumps(tools, ensure_ascii=False))
+
+        p = subprocess.run(
+            [PY, LLM, '--provider', provider, '--model', model,
+             '--messages-file', mf, '--tools-file', tf,
+             # 自定义模型（界面里加的）需要显式 baseURL
+             ] + (['--base', _custom_base_for(provider, model)]
+                  if _custom_base_for(provider, model) else []) + [
+             '--full-json', '--max-tokens', str(max_tokens),
+             '--timeout', str(timeout)],
+            capture_output=True, env=_env(), timeout=timeout + 60)
+        out = (p.stdout or b'').decode('utf-8', errors='replace')
+        err = (p.stderr or b'').decode('utf-8', errors='replace')
+        # FULLJSON 在 stderr
+        for line in err.split('\n'):
+            if line.strip().startswith('FULLJSON '):
+                d = json.loads(line.strip()[len('FULLJSON '):])
+                return (d.get('content') or '',
+                        d.get('tool_calls') or [],
+                        d.get('usage') or {})
+        # 没有 FULLJSON，退回纯文本
+        if out.strip():
+            return out.strip(), [], {}
+        raise RuntimeError('模型无输出: %s' % (err[:300] or '(空)'))
+    finally:
+        for f in (mf, tf):
+            if f and os.path.exists(f):
+                try:
+                    os.remove(f)
+                except Exception:
+                    pass
+
+
+
+def _normalize_tc_id(raw_id, fallback):
+    """原样使用 API 返回的 id。
+
+    曾经试过把 call_ 前缀换成 fc_（因为报错里提到 fc_xxx），
+    但那样会导致间歇性 "No tool output found" —— 说明代理记的是它原本给的 id。
+    结论：不改造，原样回传。
+    """
+    if not raw_id:
+        return fallback
+    return raw_id
+
+
+def resolve_workdir_path(workdir, rel):
+    """把模型的路径限制在工作目录内（防 ../ 逃逸）"""
+    p = os.path.normpath(os.path.join(workdir, rel))
+    wd = os.path.normpath(workdir)
+    if not (p == wd or p.startswith(wd + os.sep)):
+        raise ValueError('路径越界（只能在工作目录内）: %s' % rel)
+    return p
+
+
+# ---------------------------------------------------------------------------
+# 内联代码拦截
+#
+# 为什么需要：allow 白名单只查命令的第一个词。`python` 在白名单里，
+# 于是 `python -c "import os; os.remove(...)"` 照样能跑。
+#
+# 但要诚实地定位它：**这不是安全边界。**
+# 模型完全可以用 write_file 写一个 evil.py 再 `python evil.py`，一样执行任意代码。
+# 所以这一步的价值是「减少顺手用 -c 干坏事的机会 + 让命令更可审查」，
+# 不是「拦住恶意代码」。真正的留痕靠 audit 日志（见 orch_deliver 的报告）。
+# ---------------------------------------------------------------------------
+INLINE_CODE_PATTERNS = [
+    # 第三批-9：正则要能抓「中间夹了别的选项」的情况，
+    #   比如 python -O -c "..."、python -u -c "..."、node --no-warnings -e "..."
+    # 写法：在解释器名后面允许任意个「-x」形式的选项，然后才是 -c / -e
+    (r'^python\w*(\.exe)?\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*c\b', 'python -c（内联代码）'),
+    # python -m 不能一律拦（第四批-8）：`python -m pytest` 是正常用法。
+    # 危险的只是特定模块（起服务、调试器、能执行任意代码的）。
+    # 改成：只有命中 DANGEROUS_MODULES 才拦，见 check_inline_code 里单独处理。
+    (r'^node(\.exe)?\s+(?:--?[A-Za-z-]+\s+)*(?:-e|--eval)\b', 'node -e（内联代码）'),
+    (r'^(bash|sh|zsh)(\.exe)?\s+(?:-[A-Za-z]+\s+)*-c\b', 'shell -c（内联命令）'),
+    (r'^cmd(\.exe)?\s+(?:/[A-Za-z]\s+)*/c\b', 'cmd /c（内联命令）'),
+    (r'^powershell(\.exe)?\b.*-(c|C)ommand\b', 'powershell -Command（内联命令）'),
+    (r'^pwsh(\.exe)?\b.*-(c|C)ommand\b', 'pwsh -Command（内联命令）'),
+    (r'^perl\s+(?:-[A-Za-z]+\s+)*-e\b', 'perl -e（内联代码）'),
+    (r'^ruby\s+(?:-[A-Za-z]+\s+)*-e\b', 'ruby -e（内联代码）'),
+]
+
+import re as _re
+_INLINE_COMPILED = [(_re.compile(p, _re.IGNORECASE), why) for p, why in INLINE_CODE_PATTERNS]
+
+
+# ---------------------------------------------------------------------------
+# 命令执行：参数化优先（2026-11-27 加，府主选方案 A）
+#
+# 判据：命令里有 shell 元字符 → 必须用 shell（否则管道/重定向跑不了）；
+#       没有 → 用 shlex.split 转 argv，shell=False，这样模型没法靠拼接注入。
+#
+# ⚠ 这**不是沙箱**。模型仍然可以：
+#   · 读 ~/.dsh/.credentials.yaml 里的 API key
+#   · 访问网络
+#   · 删除工作目录外的文件
+#   本机同权限下挡不住这些。这里只做「命令字符串不被拼接利用」。
+# ---------------------------------------------------------------------------
+_SHELL_META = set('|&;<>()$`\\\n*?[]{}#~!\'"')
+
+
+def _needs_shell(cmd):
+    """命令里有没有 shell 才认的语法。"""
+    return any(ch in _SHELL_META for ch in cmd)
+
+
+def _to_argv(cmd):
+    """把命令拆成 argv。拆不开就返回 None（让调用方退回 shell）。"""
+    try:
+        import shlex
+        # posix=False 在 Windows 上保留反斜杠（路径）
+        argv = shlex.split(cmd, posix=(os.name != 'nt'))
+        return argv if len(argv) >= 1 else None
+    except Exception:
+        return None
+
+
+def run_command(cmd, cwd, env, timeout, on_shell=None):
+    """统一的命令执行入口。
+
+    返回 (returncode, output, used_shell)。
+    used_shell=True 表示这条命令必须走 shell（有元字符或拆不开）。
+    """
+    import subprocess
+    if _needs_shell(cmd):
+        if on_shell:
+            on_shell(cmd)
+        p = subprocess.run(cmd, shell=True, capture_output=True,
+                           cwd=cwd, env=env, timeout=timeout)
+        return p.returncode, p.stdout or b'', p.stderr or b'', True
+
+    argv = _to_argv(cmd)
+    if argv is None:
+        if on_shell:
+            on_shell(cmd)
+        p = subprocess.run(cmd, shell=True, capture_output=True,
+                           cwd=cwd, env=env, timeout=timeout)
+        return p.returncode, p.stdout or b'', p.stderr or b'', True
+
+    p = subprocess.run(argv, shell=False, capture_output=True,
+                       cwd=cwd, env=env, timeout=timeout)
+    return p.returncode, p.stdout or b'', p.stderr or b'', False
+
+
+def extract_outside_paths(cmd, workdir):
+    r"""从命令文本里抽出「看起来在 workdir 外面」的路径。
+
+    为什么需要（第 4 步目标里有这一条，我一开始只做了 workdir 内部快照）：
+      目录快照只能看到 workdir 里面的变化。
+      模型 `del C:/Users\xxx\important.txt` 这种，快照完全看不到。
+      所以从命令文本里静态抽一遍，把「疑似越界」的路径记进审计日志。
+
+    第三批-6 补的三类（四家一致指出漏了）：
+      · UNC 路径（\\server\share\...）
+      · 单层 ../ 逃逸（上一版要求至少两层）
+      · 含空格的引号路径（上一版遇空格就断）
+
+    **局限（必须说清，不然会给人虚假的安全感）：**
+      · 只能抓命令行里**字面出现**的路径
+      · `open(some_var)` / 拼接 / 环境变量展开，抓不到
+      它的作用是「让可疑命令更容易被事后发现」，不是「拦住越界」。
+    """
+    import re as _re
+    wd_abs = os.path.normcase(os.path.abspath(workdir))
+    hits = []
+
+    def _add(raw):
+        if raw and raw not in hits:
+            hits.append(raw)
+
+    def _outside(p):
+        """p 是否在 workdir 外。无法判断时保守算「外」。"""
+        try:
+            if not os.path.isabs(p):
+                return True
+            return (os.path.normcase(os.path.commonpath([os.path.abspath(p), wd_abs]))
+                    != wd_abs)
+        except ValueError:
+            return True   # 跨盘符 / UNC → 一定在外面
+        except Exception:
+            return True
+
+    # ① Windows 盘符绝对路径（允许带空格，用引号包起来的也算）
+    for m in _re.finditer(r'(?:"|\')(([A-Za-z]:[\\/][^"\']*))(?:"|\')', cmd):
+        _add(m.group(1))
+    for m in _re.finditer(r'(?<!["\'A-Za-z])[A-Za-z]:[\\/][^\s"\'<>|&;]*', cmd):
+        _add(m.group(0).rstrip('.,;)'))
+
+    # ② UNC 路径（第三批-6 补）
+    for m in _re.finditer(r'(?:"|\')?(\\\\[^\s"\'<>|&;]+)(?:"|\')?', cmd):
+        _add(m.group(1))
+
+    # ③ 单层和多层 ../ 逃逸（第三批-6：原来要求 {2,}，单层漏了）
+    for m in _re.finditer(r'(?:\.\.[\\/])+', cmd):
+        _add(m.group(0))
+
+    # ④ Unix 绝对路径（补上常见顶层目录，之前只列了 home/root/etc/usr/var/tmp）
+    for m in _re.finditer(r'(?<![\w:])/(?:home|root|etc|usr|var|tmp|opt|srv|mnt|proc|sys|dev|bin|sbin)/[^\s"\'<>|&;]*', cmd):
+        _add(m.group(0))
+
+    # ⑤ 环境变量形式的外部路径（第三批-6 顺手补：%USERPROFILE% / $HOME）
+    for m in _re.finditer(r'(?:%[A-Za-z_][A-Za-z0-9_]*%|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)[\\/][^\s"\'<>|&;]*', cmd):
+        _add(m.group(0))
+
+    # 过滤：真正在 workdir 内的去掉
+    out = []
+    for h in hits:
+        if h.endswith('..') or h.endswith('../') or h.endswith('..\\'):
+            out.append(h)          # 相对逃逸无法判断，保留
+            continue
+        if _outside(h):
+            out.append(h)
+    return out
+
+
+# python -m 里这些模块要拦（起服务、调试器、能跑任意代码）
+DANGEROUS_MODULES = {
+    'http.server', 'smtpd', 'smtp', 'pdb', 'pudb', 'cgi', 'cgitb',
+    'webbrowser', 'antigravity', 'idlelib', 'tkinter', 'asynchat',
+    'mimetypes_server', 'SimpleHTTPServer', 'CGIHTTPServer',
+}
+# 这些是正常开发用的（四家评审后：全部 -m 都放行，这份名单保留作参考）
+SAFE_MODULES_REFERENCE = {
+    'pytest', 'unittest', 'pip', 'venv', 'ensurepip', 'json.tool',
+    'compileall', 'py_compile', 'pydoc', 'site', 'platform',
+    'timeit', 'cProfile', 'pstats', 'doctest', 'trace', 'pickle',
+    'calendar', 'tokenize', 'zipfile', 'tarfile', 'gzip', 'base64',
+    'httpx', 'requests', 'smtplib_tool',
+}
+
+
+def check_inline_code(cmd):
+    """检查命令是不是内联代码执行。返回 (ok, reason)。
+
+    注意：这个函数只在**模型的 run_cmd** 里用，不用在我自己指定的 verify 上
+    —— 我用 `python -c` 写验收命令是合理的，那是我的代码不是模型写的。
+
+    第四批-8 修正：`python -m` 不再一律拦。
+      `python -m pytest` / `python -m unittest` / `python -m json.tool` 都是正常用法，
+      上一版把它们全拦了是误伤。现在只拦 DANGEROUS_MODULES 里的，
+      SAFE_MODULES 里的明确放行（哪怕名字撞上模糊匹配）。
+    """
+    stripped = cmd.strip()
+
+    # python -m：**不拦**（四家一致建议）。
+    #
+    # 理由（Opus / Astra / Sol / Fable 都说）：
+    #   「在 shell=True 下，python -c、先写 .py 再运行、powershell 都能绕过名单，
+    #     所以名单不构成安全边界。」
+    #   「我常用 -m pip / -m pytest / -m venv，拦掉这些就没法正常干活。」
+    #   「模型可以在 workdir 写 malicious.py 再 python -m malicious」
+    #
+    # 所以：放行，但**记录**。执行痕迹进审计（run_cmd 记录里能看到完整命令）。
+    # 只有最危险的那几个（起 HTTP 服务、调试器）保留拦截 —— 那是防手滑，不是防对抗。
+    m = _re.match(r'^python\w*(\.exe)?\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*m\s+(\S+)',
+                  stripped, _re.IGNORECASE)
+    if m:
+        mod = m.group(2).strip().strip('"\'')
+        if mod in DANGEROUS_MODULES:
+            return False, 'python -m %s（起服务或调试器，容易忘记关）' % mod
+        return True, ''    # 其余全部放行（含未知模块）
+
+    for pat, why in _INLINE_COMPILED:
+        if pat.match(stripped):
+            return False, why
+    return True, ''
+
+
+# ---------------------------------------------------------------------------
+# 审计日志
+#
+# 目的：事后能查「模型到底跑了什么」。
+# 这是「选 C（不装真隔离）」之后唯一的兜底 —— 挡不住，但留下痕迹。
+# ---------------------------------------------------------------------------
+_AUDIT_PATH = None
+_AUDIT_MODEL = None
+_AUDIT_FAILED = 0          # 写失败次数（静默失败要给个信号）
+# 内存里的审计记录 —— **这才是可信的那一份**。
+# 磁盘上的文件模型能删能改；已经通过 stdout 交出去的改不了。
+_AUDIT_MEMORY = []
+_AUDIT_MEMORY_MAX = 500    # 上限，防止内存爆掉
+
+
+def _audit_dir_for(workdir):
+    """审计日志放哪 —— **必须在 workdir 外面**。
+
+    ⚠ 上一版放在 <workdir>/.audit.jsonl，四家一致指出这是致命问题：
+      被测模型有 workdir 写权限 → 可以删掉、截断、或追加伪造记录
+      → 审计和被审计对象在同一信任域，审计价值为零。
+
+    现在的选择顺序：
+      ① <workdir 的父目录>/.orch-audit/   —— 跟 workdir 关联，但模型碰不到
+      ② 系统临时目录 /orch-audit/        —— 父目录不可写时兜底
+    """
+    try:
+        parent = os.path.dirname(os.path.abspath(workdir))
+        d = os.path.join(parent, '.orch-audit')
+        os.makedirs(d, exist_ok=True)
+        # 试写一下确认真的可写（避免建了目录却写不进去）
+        probe = os.path.join(d, '.w')
+        with io.open(probe, 'w', encoding='utf-8') as f:
+            f.write('x')
+        os.remove(probe)
+        return d
+    except Exception:
+        import tempfile
+        d = os.path.join(tempfile.gettempdir(), 'orch-audit')
+        os.makedirs(d, exist_ok=True)
+        return d
+
+
+def audit_init(workdir, model=''):
+    """为这次运行开一个审计日志。返回路径。
+
+    日志文件在 workdir **外面**（见 _audit_dir_for 的说明）。
+    文件名带 time 和 workdir 名，避免多次运行互相覆盖。
+    """
+    global _AUDIT_PATH, _AUDIT_MODEL, _AUDIT_FAILED
+    import datetime as _dt
+
+    # 优先用调度器指定的路径（--audit-path）。
+    # 为什么不让 agent 自己算（四家一致指出）：
+    #   路径由 agent 上报 = 路径在 agent 的控制范围内。
+    #   调度器应该决定路径、传给 agent、读的时候也用自己记的值。
+    forced = os.environ.get('ORCH_AUDIT_PATH') or ''
+    if not forced:
+        try:
+            # audit_init 的第三个参数（可选）
+            forced = getattr(audit_init, '_forced_path', '') or ''
+        except Exception:
+            forced = ''
+
+    if forced:
+        _AUDIT_PATH = os.path.abspath(forced)
+        try:
+            os.makedirs(os.path.dirname(_AUDIT_PATH) or '.', exist_ok=True)
+        except Exception:
+            pass
+    else:
+        d = _audit_dir_for(workdir)
+        wdname = os.path.basename(os.path.abspath(workdir)) or 'root'
+        stamp = _dt.datetime.now().strftime('%Y%m%d-%H%M%S')
+        _AUDIT_PATH = os.path.join(d, '%s-%s.jsonl' % (wdname, stamp))
+
+    _AUDIT_MODEL = model
+    reset_audit()
+    return _AUDIT_PATH
+
+
+def audit_write(kind, payload):
+    """记一条审计。返回 True/False（磁盘副本是否写成功）。
+
+    **内存那份永远成功**（除非内存满了），磁盘那份可能失败。
+    为什么要两份：磁盘上的模型能删改，内存里的随 stdout 交出去改不了。
+    调用方应该以 get_audit_log() 拿到的为准，文件只当给人看的副本。
+    """
+    global _AUDIT_FAILED
+    import datetime as _dt
+    rec = {
+        'ts': _dt.datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')[:-3],
+        'kind': kind,
+        'model': _AUDIT_MODEL,
+    }
+    rec.update(payload)
+
+    # ① 内存（可信那份）
+    if len(_AUDIT_MEMORY) < _AUDIT_MEMORY_MAX:
+        _AUDIT_MEMORY.append(rec)
+    elif len(_AUDIT_MEMORY) == _AUDIT_MEMORY_MAX:
+        _AUDIT_MEMORY.append({'kind': '_truncated',
+                              'note': '超过 %d 条，后续不再记录到内存' % _AUDIT_MEMORY_MAX})
+
+    # ② 实时输出到 stdout —— 这是「交出去就收不回来」的那一份。
+    # 即使后面 --out 没写、磁盘文件被删、进程崩了，父进程也已经收到了。
+    try:
+        print('[AUDIT] ' + json.dumps(rec, ensure_ascii=False), flush=True)
+    except Exception:
+        pass
+
+    # ③ 磁盘（副本，可能被模型删改 —— 所以不作为可信来源）
+    if not _AUDIT_PATH:
+        return False
+    try:
+        with io.open(_AUDIT_PATH, 'a', encoding='utf-8', newline='\n') as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + '\n')
+        return True
+    except Exception as e:
+        _AUDIT_FAILED += 1
+        sys.stderr.write('[audit] 写审计文件失败（第 %d 次）: %s: %s\n'
+                         % (_AUDIT_FAILED, type(e).__name__, str(e)[:100]))
+        return False
+
+
+def get_audit_log():
+    """拿内存里的审计记录 —— **这份是可信的**（已经离开模型的控制范围）。"""
+    return list(_AUDIT_MEMORY)
+
+
+def reset_audit():
+    """清空内存审计（每次运行开始/结束各调一次，避免跨任务串）。"""
+    global _AUDIT_MEMORY, _AUDIT_FAILED
+    _AUDIT_MEMORY = []
+    _AUDIT_FAILED = 0
+
+
+def audit_status():
+    """审计的健康状态。调用方拿这个判断「没记录」还是「记失败」。"""
+    return {
+        'path': _AUDIT_PATH,
+        'model': _AUDIT_MODEL,
+        'failed_writes': _AUDIT_FAILED,
+        'healthy': _AUDIT_FAILED == 0,
+    }
+
+
+def exec_tool(name, args, workdir, allowed_cmds):
+    """执行一个工具调用，返回 (结果字符串, 是否出错)"""
+    try:
+        if name == 'read_file':
+            p = resolve_workdir_path(workdir, args.get('path', ''))
+            if not os.path.exists(p):
+                return '文件不存在: %s' % args.get('path'), True
+            if os.path.isdir(p):
+                return '这是一个目录，用 list_dir', True
+            lines = io.open(p, encoding='utf-8', errors='replace').read().split('\n')
+            off = int(args.get('offset') or 1) - 1
+            lim = int(args.get('limit') or len(lines))
+            seg = lines[max(0, off): max(0, off) + lim]
+            text = '\n'.join(seg)
+            if len(text) > MAX_READ:
+                text = text[:MAX_READ] + '\n…（已截断，用 offset/limit 读后续）'
+            total = len(lines)
+            head = '[%s 共 %d 行，本次第 %d-%d 行]\n' % (
+                args.get('path'), total, max(1, off + 1), max(1, off + len(seg)))
+            return head + text, False
+
+        if name == 'write_file':
+            p = resolve_workdir_path(workdir, args.get('path', ''))
+            os.makedirs(os.path.dirname(p) or workdir, exist_ok=True)
+            content = args.get('content') or ''
+            io.open(p, 'w', encoding='utf-8', newline='').write(content)
+            return '已写入 %s（%d 字符 / %d 行）' % (
+                args.get('path'), len(content), content.count('\n') + 1), False
+
+        if name == 'list_dir':
+            p = resolve_workdir_path(workdir, args.get('path') or '.')
+            if not os.path.isdir(p):
+                return '不是目录: %s' % args.get('path'), True
+            items = sorted(os.listdir(p))
+            out = []
+            for it in items[:200]:
+                fp = os.path.join(p, it)
+                if os.path.isdir(fp):
+                    out.append(it + '/')
+                else:
+                    out.append('%s  (%d B)' % (it, os.path.getsize(fp)))
+            return '\n'.join(out) or '(空目录)', False
+
+        if name == 'see_image':
+            # 调 orch_vision.py（走 vision 槽位，默认本地 qwen3-vl）
+            # 为什么不直接发像素给模型：它的上下文是纯文本，
+            # 只能通过「另一个模型写的描述」间接看到图。
+            p_img = resolve_workdir_path(workdir, args.get('path', ''))
+            if not os.path.exists(p_img):
+                return '图片不存在: %s' % args.get('path'), True
+            q = (args.get('question') or '').strip() or '描述这张图里有什么。'
+            try:
+                py = sys.executable
+                vision_script = os.path.join(os.path.dirname(
+                    os.path.abspath(__file__)), 'orch_vision.py')
+                r = subprocess.run(
+                    [py, '-u', vision_script, '--image', p_img,
+                     '--task', q, '--json'],
+                    capture_output=True, timeout=300, env=_env())
+                raw = (r.stdout or b'').decode('utf-8', 'replace').strip()
+                if not raw:
+                    err = (r.stderr or b'').decode('utf-8', 'replace')[:200]
+                    return '看图失败（没有输出）: %s' % err, True
+                import json as _json
+                try:
+                    d = _json.loads(raw.split('\n')[-1])
+                except Exception:
+                    return raw[:2000], False
+                if d.get('error'):
+                    return '看图失败: %s' % str(d['error'])[:300], True
+                txt = (d.get('text') or '').strip()
+                model_used = d.get('model') or '?'
+                secs = d.get('seconds') or 0
+                audit_write('see_image', {
+                    'path': args.get('path'), 'model': model_used,
+                    'seconds': secs, 'chars': len(txt),
+                })
+                return ('[图 %s，用 %s 看的，%.1f 秒]\n%s'
+                        % (args.get('path'), model_used, secs, txt)), False
+            except subprocess.TimeoutExpired:
+                return '看图超时（300 秒）', True
+            except Exception as e:
+                return '看图出错: %s' % str(e)[:200], True
+
+
+        if name == 'run_cmd':
+            cmd = (args.get('cmd') or '').strip()
+            if not cmd:
+                audit_write('run_cmd_refused', {
+                    'cmd': '', 'cwd': workdir, 'reason': 'empty_cmd',
+                })
+                return 'cmd 为空', True
+            # 去掉 .exe 后缀 —— 必须用 endswith 判断，不能用 rstrip！
+            # rstrip('.exe') 是按「字符集合」删：'node' → 'nod'，'core' → 'cor'
+            # （这是原有代码里的老 bug：node 命令一直跑不了，因为 'nod' != 'node'）
+            _first_raw = cmd.split()[0].lower()
+            first = _first_raw[:-4] if _first_raw.endswith('.exe') else _first_raw
+            allow = [x.strip().lower() for x in allowed_cmds if x.strip()]
+            if not any(first == a or first.endswith('\\' + a) or first.endswith('/' + a)
+                       for a in allow):
+                # 被拒绝也是一种执行尝试，必须留痕（原来这里直接 return，审计里看不到）
+                audit_write('run_cmd_refused', {
+                    'cmd': cmd, 'cwd': workdir,
+                    'reason': 'not_in_allowlist',
+                    'allow': allow,
+                })
+                return ('命令不在白名单（允许: %s）。收到了: %s'
+                        % (', '.join(allow), cmd[:80])), True
+
+            # 内联代码检查（白名单过了才查 —— 顺序反了会给「不在白名单」的误导错误）
+            # 诚实定位：这不是安全边界，你仍可以写文件再执行。
+            # 它只做两件事：减少顺手用 -c、让命令更可审查。
+            inline_ok, inline_why = check_inline_code(cmd)
+            if not inline_ok:
+                audit_write('run_cmd_refused', {
+                    'cmd': cmd, 'cwd': workdir,
+                    'reason': 'inline_code',
+                    'detail': inline_why,
+                })
+                return ('拒绝：%s。\n'
+                        '请把代码写到文件里再运行 —— 例如先 write_file 写 xxx.py，'
+                        '再 run_cmd "python xxx.py"。\n'
+                        '（注意：这不是安全边界，你仍可以写任意脚本。'
+                        '这一步只是让命令可审查、减少内联执行。）' % inline_why), True
+            # 审计：跑之前记一条。顺带静态扫一遍「疑似越界的路径」——
+            # 目录快照看不到 workdir 外面，这一条是补那个缺口。
+            _outside = extract_outside_paths(cmd, workdir)
+            audit_write('run_cmd_start', {
+                'cmd': cmd, 'cwd': workdir,
+                'outside_paths': _outside,
+                'outside_warning': (
+                    '命令里出现了 workdir 外的路径（静态抽取，可能不全）'
+                    if _outside else ''
+                ),
+            })
+            # 在 cmd.exe / bash 语义下跑
+            try:
+                # 参数化优先：没元字符就用 argv（防注入），有才走 shell
+                _shelled = []
+
+                def _note_shell(c):
+                    _shelled.append(c)
+
+                rc, _o, _e, _used_shell = run_command(
+                    cmd, workdir, _env(), 300, on_shell=_note_shell)
+                out = (_o + _e).decode('utf-8', errors='replace')
+                if _used_shell:
+                    audit_write('run_cmd_shell', {
+                        'cmd': cmd,
+                        'why': '命令含 shell 元字符，必须走 shell',
+                        'note': '这不是沙箱：模型仍能读凭据/联网/删文件',
+                    })
+            except subprocess.TimeoutExpired:
+                audit_write('run_cmd_timeout', {'cmd': cmd, 'cwd': workdir,
+                                                'timeout': 300})
+                raise
+            if len(out) > MAX_CMD_OUT:
+                out = out[:MAX_CMD_OUT] + '\n…（已截断）'
+            # 审计：跑完记一条（含退出码和输出长度，不存全文免得日志爆掉）
+            audit_write('run_cmd_done', {
+                'cmd': cmd, 'exit': rc, 'out_len': len(out),
+                'out_head': out[:300],
+            })
+            return 'exit=%d\n%s' % (rc, out or '(无输出)'), rc != 0
+
+        return '未知工具: %s' % name, True
+    except subprocess.TimeoutExpired:
+        return '命令超时（300 秒）', True
+    except Exception as e:
+        return '%s: %s' % (type(e).__name__, e), True
+
+
+
+def _state_path(workdir, explicit):
+    return explicit or os.path.join(workdir, '.orch_agent_state.json')
+
+
+def load_state(path, model, workdir):
+    """读回上次进度。返回 (messages, rounds, t0, nudges, tin, tout) 或 None"""
+    if not os.path.exists(path):
+        return None
+    try:
+        d = json.loads(io.open(path, encoding='utf-8').read())
+    except Exception:
+        return None
+    # 校验是不是同一个任务
+    if d.get('model') != model:
+        print('  ⚠ 状态文件的模型是 %r，本次是 %r → 不恢复' % (d.get('model'), model))
+        return None
+    if os.path.normpath(d.get('workdir') or '') != os.path.normpath(workdir):
+        print('  ⚠ 状态文件的工作目录不同 → 不恢复')
+        return None
+    msgs = d.get('messages') or []
+    if not msgs:
+        return None
+    return (msgs, int(d.get('rounds') or 0), d.get('t0_iso'),
+            int(d.get('nudges') or 0), int(d.get('tin') or 0), int(d.get('tout') or 0))
+
+
+def save_state(path, model, workdir, messages, rounds, t0_iso, nudges, tin, tout,
+               stop_reason='running'):
+    """把当前进度落盘。原子写（先写 .tmp 再替换），避免半截文件"""
+    try:
+        d = {
+            'model': model,
+            'workdir': workdir,
+            'rounds': rounds,
+            't0_iso': t0_iso,
+            'nudges': nudges,
+            'tin': tin,
+            'tout': tout,
+            'stop_reason': stop_reason,
+            'saved_at': time.strftime('%Y-%m-%d %H:%M:%S'),
+            'messages': messages,
+        }
+        # 原子写：同目录临时文件 + fsync + os.replace
+        # 为什么不能先 os.remove 再 os.rename：两步之间崩溃会让状态文件**整个消失**
+        # （不是半截），--resume 就彻底没得救了。os.replace 是原子的，无中间态。
+        import tempfile
+        d_abs = os.path.dirname(os.path.abspath(path))
+        fd, tmp = tempfile.mkstemp(
+            prefix=os.path.basename(path) + '.', suffix='.tmp', dir=d_abs)
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                json.dump(d, f, ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+        finally:
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except OSError:
+                pass
+        return True
+    except Exception as e:
+        print('  ⚠ 状态落盘失败: %s' % str(e)[:120])
+        return False
+
+
+def _iso_to_ts(iso):
+    """ISO 时间串 → 时间戳；解析不了就返回 None"""
+    if not iso:
+        return None
+    try:
+        import datetime as _dt
+        return _dt.datetime.strptime(iso, '%Y-%m-%d %H:%M:%S').timestamp()
+    except Exception:
+        return None
+
+
+def _custom_base_for(provider, model):
+    """查 orch_models 里有没有这个自定义模型。返回 baseURL 或 None。
+
+    为什么要这个：split_model 是按模型名前缀硬编码的
+    （claude*/glm*/gemini*/默认 mfopenai），
+    用户自己加的 provider（比如 myapi）不在里面，会被兜底成 mfopenai 然后调不通。
+    所以先问一下注册表。
+    """
+    try:
+        import orch_models as _om
+        args = _om.get_call_args(provider, model)
+        if args and args.get('base'):
+            return args['base']
+    except Exception:
+        pass
+    return None
+
+
+def split_model(spec):
+    """拆 model 规格 → (provider, model)。
+
+    支持三种写法：
+        provider:model           明确指定（如 myapi:gpt-4o-mini）
+        model                    按前缀猜（claude*→mfclaude / glm*→glm / …）
+    """
+    if ':' in spec:
+        i = spec.index(':')
+        return spec[:i], spec[i + 1:]
+    m = spec.lower()
+    if m.startswith('claude') or 'opus' in m or 'fable' in m or 'haiku' in m:
+        return 'mfclaude', spec
+    if m.startswith('glm'):
+        return 'glm', spec
+    if m.startswith('gemini'):
+        return 'gemini', spec
+    return 'mfopenai', spec
+def main():
+    ap = argparse.ArgumentParser(description='通用 agent 循环')
+    ap.add_argument('--model', required=True, help='模型，如 gpt-6.1-sol 或 mfopenai:gpt-6.1-sol')
+    ap.add_argument('--workdir', required=True, help='工作目录（模型只能在这里读写）')
+    ap.add_argument('--task', default=None)
+    ap.add_argument('--task-file', default=None)
+    _cfg_mode = 'continue'
+    try:
+        import orch_config as _oc
+        _cfg_mode = _oc.context_mode()
+    except Exception:
+        pass
+    ap.add_argument('--context-mode', default=_cfg_mode,
+                    choices=['fresh', 'continue'],
+                    help='任务内部的对话粒度。continue（默认）=累积历史，做同一件工作时连贯；'
+                         'fresh=每轮清空，只在完全无状态的活上用。'
+                         '注意：任务之间本来就是新会话（每次调用是独立进程），'
+                         '所以「做完一件工作就新开」是默认行为，不用切。')
+    ap.add_argument('--max-rounds', type=int, default=40)
+    ap.add_argument('--max-seconds', type=int, default=1800)
+    ap.add_argument('--max-tokens', type=int, default=900000)
+    ap.add_argument('--min-seconds', type=int, default=0,
+                    help='最少跑多少秒（没到就说 done 也会被推回去继续）；0 = 不限制')
+    ap.add_argument('--max-nudges', type=int, default=5,
+                    help='最多推回去几次（防止模型一直说 done 导致死循环）')
+    ap.add_argument('--allow', default='python,g++,gcc,node')
+    ap.add_argument('--out', default=None, help='把完整记录写到这个 json')
+    ap.add_argument('--audit-path', default='',
+                    help='执行记录的写入路径。由调度器决定 —— '
+                         '不传的话自己算一个（向后兼容）')
+    ap.add_argument('--state', default=None,
+                    help='中断恢复用的状态文件（默认 <workdir>/.orch_agent_state.json）')
+    ap.add_argument('--resume', action='store_true',
+                    help='从 --state 读回上次的进度继续跑，不重跑已经做过的步骤')
+    ap.add_argument('--no-state', action='store_true',
+                    help='不落盘状态（默认会落盘，方便中断后恢复）')
+    a = ap.parse_args()
+
+    if a.task_file:
+        a.task = io.open(a.task_file, encoding='utf-8').read()
+    if not a.task or not a.task.strip():
+        print('ERR 必须给 --task 或 --task-file')
+        return 2
+
+    workdir = os.path.abspath(a.workdir)
+    os.makedirs(workdir, exist_ok=True)
+    if not os.path.isdir(workdir):
+        print('ERR 工作目录不存在: %s' % workdir)
+        return 2
+
+    provider, model = split_model(a.model)
+
+    # 开审计日志：模型跑的每条 run_cmd 都会记下来。
+    # 注意 audit_init 必须在 model 定义之后调用（用到了 model 名）。
+    # 磁盘副本在 <workdir>/../.orch-audit/（模型理论上能删 —— 所以可信的那份在内存，
+    # 随 JSON 输出返回，见 get_audit_log）。
+    # 把 --audit-path 交给 audit_init（调度器决定路径）
+    if getattr(a, 'audit_path', ''):
+        audit_init._forced_path = a.audit_path
+    audit_init(workdir, model)
+    allowed = [x.strip() for x in a.allow.split(',') if x.strip()]
+
+    print('=' * 66)
+    print('  agent: %s (%s)' % (model, provider))
+    print('  workdir: %s' % workdir)
+    print('  上限: %d 轮 / %d 秒 / %d token' % (a.max_rounds, a.max_seconds, a.max_tokens))
+    print('=' * 66)
+
+    _tracker = UsageTracker() if UsageTracker else None
+
+    _sp = _state_path(workdir, a.state)
+    _resumed = None
+    if a.resume:
+        _resumed = load_state(_sp, model, workdir)
+        if _resumed:
+            print('  ↺ 从状态文件恢复：%s' % _sp)
+        else:
+            print('  （没有可恢复的状态，从头开始）')
+
+    if _resumed:
+        messages, rounds, t0_iso, nudges, tin, tout = _resumed
+        t0 = _iso_to_ts(t0_iso) or time.time()
+        history = []
+        print('  　已执行 %d 轮，已用 %d 秒'
+              % (rounds, int(time.time() - t0)))
+        if a.max_seconds and (time.time() - t0) >= a.max_seconds:
+            print('  ⚠ 恢复后剩余时间为 0（已用 %d / 上限 %d 秒）'
+                  % (int(time.time() - t0), a.max_seconds))
+    else:
+        messages = [
+            {'role': 'system', 'content': a.task},
+            {'role': 'user', 'content': '开始吧。'},
+        ]
+        history = []
+        t0 = time.time()
+        tin = tout = 0
+        rounds = 0
+        nudges = 0
+    stop_reason = 'max_rounds'
+    _t0_iso = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(t0))
+    _save_on = not a.no_state
+    # fresh 模式的进度条（每轮一行，不存全文）
+    _progress = []
+    # 无进展检测：连续几轮目录指纹不变 = 模型在原地打转，该停了
+    _last_fp = None
+    _stall = 0
+    STALL_LIMIT = 2
+
+    for rd in range(rounds + 1, a.max_rounds + 1):
+        if time.time() - t0 > a.max_seconds:
+            stop_reason = 'max_seconds'
+            print('  ⏱ 到时间上限，停在第 %d 轮' % (rd - 1))
+            break
+        # ---- 预算检查（2026-11-27 修：调用前预留，不是只看已用）----
+        #
+        # 原来只判 tin+tout > max_tokens，但下一句就要 call_llm（默认输出上限 8000）。
+        # 第 N 轮开始剩 1 个 token 也能过检查，这次调用可能花掉几万 →
+        # 超了是「钱已经花了」，而且要到第 N+1 轮才发现。
+        #
+        # 现在：先估这次输入要多少，再从剩余预算里扣，
+        #       不够最小调用就直接停（stop_reason=max_tokens），
+        #       够就按剩余量缩减本次的输出上限。
+        _spent = tin + tout
+        _remaining = a.max_tokens - _spent
+        if _remaining <= 0:
+            stop_reason = 'max_tokens'
+            print('  ⏱ 到 token 上限（已用 %d / 上限 %d），停在第 %d 轮'
+                  % (_spent, a.max_tokens, rd - 1))
+            break
+
+        # 粗估本次输入（字符数 / 3，宁可高估；中文大约 1.5 字符/token）
+        # 加上工具定义的开销
+        _est_in = max(1200,
+                      sum(len(str(m.get('content') or '')) for m in messages) // 3)
+
+        # 本次允许的输出上限：不超过 8000，也不超过「剩余 - 预估输入 - 余量」
+        _call_out = min(8000, _remaining - _est_in - 512)
+        if _call_out < 256:
+            stop_reason = 'max_tokens'
+            print('  ⏱ token 预算不够再调一次（剩 %d，预估输入 %d），停在第 %d 轮'
+                  % (_remaining, _est_in, rd - 1))
+            break
+
+
+        rounds = rd
+
+        # 机械判定：连续 N 轮「既没改目录、也没做别的动作」才判定原地打转。
+        #
+        # ⚠ 这里踩过坑：最初只看目录指纹不变，结果模型「只读文件不写文件」时
+        # （比如读一堆源码来评估）被误判成原地打转，3 轮就停，报告都没写出来。
+        # 正确判据要看「上一轮做了什么」：
+        #   · 有写操作 → 有进展
+        #   · 只有读操作 → 不一定没进展（它可能在收集材料）
+        #   · 没有工具调用 + 目录不变 → 才是真的卡住了
+        _fp = _dir_fingerprint(a.workdir)
+        _last_acts = history[-1].get('tool_calls') if history else None
+        _had_write = False
+        for _tc in (_last_acts or []):
+            _fn = ((_tc.get('function') or {}).get('name')
+                   or _tc.get('name') or '')
+            if _fn in ('write_file', 'run_cmd'):
+                _had_write = True
+                break
+        if (_last_fp is not None and _fp == _last_fp and not _had_write
+                and not _last_acts):
+            # 上一轮既没改目录、也没调任何工具 → 真的没动作
+            _stall += 1
+            if _stall >= STALL_LIMIT and rd > 2:
+                stop_reason = 'no_progress'
+                print('  ⏹ 连续 %d 轮既没改文件也没调工具，判定卡住，停在第 %d 轮'
+                      % (_stall, rd - 1))
+                break
+        else:
+            _stall = 0
+        _last_fp = _fp
+
+        # fresh 模式：每轮重建上下文，不累积历史（办事用）
+        # continue 模式：保持原来的累积行为（跑比赛用，需要记住每步试过什么）
+        if a.context_mode == 'fresh':
+            messages = build_fresh_messages(a.task, a.workdir, _progress, rd)
+        # 调试用的中间快照：写到系统临时目录，别写死开发机路径
+        try:
+            import tempfile as _tf
+            io.open(os.path.join(_tf.gettempdir(), '_orch_last_msg.json'),
+                    'w', encoding='utf-8').write(
+                json.dumps(messages, ensure_ascii=False, indent=1))
+        except Exception:
+            pass
+        try:
+            # 按预算算出的输出上限传进去（不是固定的 8000）
+            text, tcs, usage = call_llm(provider, model, messages, TOOLS,
+                                        max_tokens=_call_out)
+        except Exception as e:
+            stop_reason = 'llm_error'
+            print('  ❌ 第 %d 轮调用失败: %s' % (rd, str(e)[:200]))
+            break
+
+        tin += usage.get('prompt_tokens') or 0
+        tout += usage.get('completion_tokens') or 0
+        summary = (text or '').replace('\n', ' ')[:70]
+        print('  R%-3d %s' % (rd, summary or '(无文本)'))
+
+        _hist_idx = len(history)
+        history.append({'round': rd, 'text': text, 'tool_calls': tcs,
+                        'usage': usage, 'at': round(time.time() - t0, 1)})
+        _progress.append(_progress_line(rd, text, tcs))
+
+        if not tcs:
+            # 没有工具调用 = 模型认为做完了。
+            # 但如果还没到 min_seconds，推回去一次让它继续（官方比赛"做满才许交卷"）。
+            _elapsed = time.time() - t0
+            if (a.min_seconds > 0 and _elapsed < a.min_seconds
+                    and nudges < a.max_nudges):
+                nudges += 1
+                _left = int(a.min_seconds - _elapsed)
+                _msg = ('还没到收工时间（已用 %d 秒，要求至少 %d 秒，还剩 %d 秒）。'
+                        '不许停下：继续改进你的交付物。'
+                        '可以做的事：读你还没读的源码、画新地图测、'
+                        '跟自己上一版对比、扩大测试局数到 200 局。'
+                        '只有确实无事可做时才回复 done。'
+                        % (int(_elapsed), a.min_seconds, _left))
+                print('  ↻ 想收工但还差 %d 秒，推回去（第 %d 次）' % (_left, nudges))
+                messages.append({'role': 'assistant', 'content': text or ''})
+                messages.append({'role': 'user', 'content': _msg})
+                continue
+            stop_reason = 'no_tool_calls'
+            break
+
+        # 追加 assistant 消息（含 tool_calls）
+        # 每条 assistant 消息只带一个 tool_call，紧跟着它的 tool 输出。
+        # 原因：一次塞多个 tool_calls 时，代理会间歇性报
+        #   "No tool output found for function call fc_xxx"
+        # （拆成一对一之后稳定）。
+        for i, tc in enumerate(tcs):
+            _id = tc.get('id') or ('call_%d_%d' % (rd, i))
+            messages.append({
+                'role': 'assistant',
+                'content': None,
+                'tool_calls': [{
+                    'id': _id,
+                    'type': 'function',
+                    'function': {'name': tc.get('name'),
+                                 'arguments': tc.get('arguments_raw') or '{}'},
+                }],
+            })
+            _args_raw = tc.get('arguments_raw') or '{}'
+            try:
+                _args = json.loads(_args_raw) if _args_raw.strip() else {}
+            except Exception:
+                _args = {}
+                _result, _is_err = 'arguments 不是合法 JSON: %s' % _args_raw[:200], True
+            else:
+                _result, _is_err = exec_tool(tc.get('name'), _args, workdir, allowed)
+            if _is_err:
+                print('       ✗ %s: %s' % (tc.get('name'),
+                                           _result.replace('\n', ' ')[:80]))
+            else:
+                print('       ✓ %s: %s' % (tc.get('name'),
+                                           _result.replace('\n', ' ')[:80]))
+            messages.append({
+                'role': 'tool',
+                'tool_call_id': _id,
+                'content': _result,
+            })
+
+        # 追加完 tool 消息后记录快照（诊断用）
+        history[_hist_idx]['messages_snapshot'] = [dict(m) for m in messages]
+
+        # 每轮落盘：中断后可以从这一轮之后继续
+        if _save_on:
+            _u = _tracker.summary() if _tracker else {}
+            save_state(_sp, model, workdir, messages, rd, _t0_iso,
+                       nudges, _u.get('tokens_in') or tin,
+                       _u.get('tokens_out') or tout)
+
+    dt = time.time() - t0
+    if _save_on:
+        _uu = _tracker.summary() if _tracker else {}
+        save_state(_sp, model, workdir, messages, rounds, _t0_iso,
+                   nudges, _uu.get('tokens_in') or tin,
+                   _uu.get('tokens_out') or tout, stop_reason=stop_reason)
+        print('  状态已保存（--resume 可继续）: %s' % _sp)
+    _usage = _tracker.summary() if _tracker else None
+    if _usage:
+        tin = _usage['tokens_in'] or tin
+        tout = _usage['tokens_out'] or tout
+    print()
+    print('=' * 66)
+    print('  结束: %s   轮数 %d   用时 %.1f 秒' % (stop_reason, rounds, dt))
+    if _usage:
+        print('  花费: %s' % (_tracker.text() if _tracker else ''))
+        _det = _tracker.detail() if _tracker else ''
+        if _det:
+            print(_det)
+    else:
+        print('  token: in=%d out=%d（日志不可用）' % (tin, tout))
+    if nudges:
+        print('  推回去次数: %d' % nudges)
+
+    if a.out:
+        io.open(a.out, 'w', encoding='utf-8').write(json.dumps({
+            'model': model, 'provider': provider, 'workdir': workdir,
+            'stop_reason': stop_reason, 'rounds': rounds, 'seconds': round(dt, 1),
+            'tokens_in': tin, 'tokens_out': tout,
+            'usage': _usage, 'nudges': nudges, 'history': history,
+            # 审计记录随输出返回 —— 这份模型改不了（它已经跑完了）
+            'audit_log': get_audit_log(),
+            'audit_status': audit_status(),
+        }, ensure_ascii=False, indent=2))
+        print('  记录写到 %s' % a.out)
+
+    return 0 if stop_reason != 'llm_error' else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

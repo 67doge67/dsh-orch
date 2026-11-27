@@ -1,0 +1,55 @@
+{
+  "name": "dsh-orch",
+  "version": "0.1.0",
+  "description": "多模型编排：把活派给 GPT/Claude 干，结果回到 agent 手里。派活、审阅、检查、pipeline 一条链。",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "multi-model",
+    "orchestration"
+  ],
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./package.json": "./package.json",
+    "./client": "./client/client.js"
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "README.md",
+    "client",
+    "python",
+    "scripts",
+    "examples",
+    "tests",
+    "orch_setup.py",
+    "orch_doctor.py"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true
+    }
+  },
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test tests/contract.test.mjs tests/examples.test.mjs",
+    "verify:package": "node scripts/verify-package.mjs",
+    "test:e2e": "python tests/e2e_deliver.py",
+    "test:all": "node --test tests/contract.test.mjs tests/examples.test.mjs && node scripts/verify-package.mjs && python orch_doctor.py && python tests/e2e_deliver.py",
+    "setup": "python orch_setup.py",
+    "setup:install": "python orch_setup.py --install",
+    "setup:check": "python orch_setup.py",
+    "doctor": "python orch_doctor.py",
+    "doctor:quick": "python orch_doctor.py --quick"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

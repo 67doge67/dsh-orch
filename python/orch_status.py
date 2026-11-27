@@ -1,0 +1,233 @@
+# -*- coding: utf-8 -*-
+"""orch_status.py —— 编排状态面板的状态写入器
+
+目的：让用户**实时看到**谁在干什么。
+
+设计取舍（为什么不做 DSH 客户端插件）：
+  · DSH 客户端插件要走它自己的 API，我没探到可参考的例子；
+  · 而且客户端插件改动要 rebuild + 刷新页面，反馈慢。
+  · 所以先做最直接的：**写一个状态文件 + 一个本地页面轮询它**。
+    好处：立刻能用、不依赖 DSH 内部、坏了也不影响主流程。
+
+状态文件：~/.dsh/orch-status.json
+  结构：
+  {
+    "updated": "2026-11-27T15:30:00",
+    "tasks": {
+      "<task_id>": {
+        "id": "...", "kind": "deliver|agent|dispatch|many",
+        "model": "gpt-6.1-sol", "provider": "mfopenai",
+        "task": "任务描述前 80 字",
+        "workdir": "D:\\...",
+        "status": "running|pass|fail|unverified|error",
+        "started": "...", "ended": "...",
+        "progress": {"round": 1, "verify": "pending"},
+        "tokens": {"in": 0, "out": 0},
+        "notes": []          // 关键事件
+      }
+    },
+    "finished_recent": [ ... ]   // 最近 20 条完成的
+  }
+
+用法（在 orch_* 里调）：
+    import orch_status as ost
+    tid = ost.begin('deliver', model, task, workdir)
+    ost.note(tid, '第 1 轮开始')
+    ost.set_progress(tid, round=1, verify='pending')
+    ost.finish(tid, 'pass', tokens_in=..., tokens_out=...)
+"""
+import io
+import json
+import os
+import time
+import uuid
+
+sys_path_hint = None  # 占位，避免 import 时报错
+
+HOME = os.path.expanduser('~')
+# 用 orch_config 的 DSH_HOME（支持自定义），别写死 ~/.dsh
+try:
+    import orch_config as _cfg
+    _DSH_HOME = _cfg.DSH_HOME
+except Exception:
+    _DSH_HOME = os.path.join(HOME, '.dsh')
+STATUS_FILE = os.path.join(_DSH_HOME, 'orch-status.json')
+LOCK_FILE = STATUS_FILE + '.lock'
+MAX_FINISHED = 20
+
+
+def _now():
+    import datetime as dt
+    return dt.datetime.now().strftime('%Y-%m-%dT%H:%M:%S')
+
+
+def _read():
+    """读状态文件。坏了就当空的。"""
+    if not os.path.exists(STATUS_FILE):
+        return {'updated': _now(), 'tasks': {}, 'finished_recent': []}
+    try:
+        d = json.loads(io.open(STATUS_FILE, encoding='utf-8').read())
+        if not isinstance(d, dict):
+            raise ValueError('not a dict')
+        d.setdefault('tasks', {})
+        d.setdefault('finished_recent', [])
+        return d
+    except Exception:
+        return {'updated': _now(), 'tasks': {}, 'finished_recent': []}
+
+
+def _write(d):
+    """原子写（避免页面读到半个文件）。"""
+    d['updated'] = _now()
+    os.makedirs(os.path.dirname(STATUS_FILE), exist_ok=True)
+    tmp = STATUS_FILE + '.tmp.' + uuid.uuid4().hex[:8]
+    try:
+        with io.open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(d, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, STATUS_FILE)      # 原子替换
+        return True
+    except Exception:
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+        return False
+
+
+def begin(kind, model, task, workdir='', provider=''):
+    """开始一个任务。返回 task_id。"""
+    tid = uuid.uuid4().hex[:12]
+    d = _read()
+    d['tasks'][tid] = {
+        'id': tid,
+        'kind': kind,
+        'model': model,
+        'provider': provider or _guess_provider(model),
+        'task': (task or '')[:120],
+        'workdir': workdir,
+        'status': 'running',
+        'started': _now(),
+        'ended': None,
+        'progress': {'round': 0, 'verify': 'pending'},
+        'tokens': {'in': 0, 'out': 0},
+        'notes': [],
+    }
+    _write(d)
+    return tid
+
+
+def _guess_provider(model):
+    m = (model or '').lower()
+    if m.startswith(('gpt', 'o1', 'o3')):
+        return 'mfopenai'
+    if m.startswith('claude'):
+        return 'mfclaude'
+    if m.startswith('glm'):
+        return 'glm'
+    if m.startswith('qwen'):
+        return 'qwen'
+    if m.startswith('deepseek'):
+        return 'deepseek'
+    if m.startswith('kimi'):
+        return 'kimi'
+    return '?'
+
+
+def note(tid, text):
+    """记一条关键事件（页面会显示最新的几条）。"""
+    d = _read()
+    t = d['tasks'].get(tid)
+    if not t:
+        return False
+    t['notes'].append({'at': _now(), 'text': str(text)[:200]})
+    t['notes'] = t['notes'][-12:]      # 只留最近 12 条
+    return _write(d)
+
+
+def set_progress(tid, **kw):
+    """更新进度：round / verify / tokens_in / tokens_out"""
+    d = _read()
+    t = d['tasks'].get(tid)
+    if not t:
+        return False
+    p = t.setdefault('progress', {})
+    tok = t.setdefault('tokens', {})
+    for k, v in kw.items():
+        if k in ('round', 'verify'):
+            p[k] = v
+        elif k == 'tokens_in':
+            tok['in'] = v
+        elif k == 'tokens_out':
+            tok['out'] = v
+    return _write(d)
+
+
+def finish(tid, status, tokens_in=None, tokens_out=None, note_text=''):
+    """结束一个任务。status: pass / fail / unverified / error"""
+    d = _read()
+    t = d['tasks'].pop(tid, None)
+    if not t:
+        return False
+    t['status'] = status
+    t['ended'] = _now()
+    if tokens_in is not None:
+        t['tokens']['in'] = tokens_in
+    if tokens_out is not None:
+        t['tokens']['out'] = tokens_out
+    if note_text:
+        t['notes'].append({'at': _now(), 'text': str(note_text)[:200]})
+    # 算时长
+    try:
+        import datetime as dt
+        a = dt.datetime.strptime(t['started'], '%Y-%m-%dT%H:%M:%S')
+        b = dt.datetime.strptime(t['ended'], '%Y-%m-%dT%H:%M:%S')
+        t['seconds'] = round((b - a).total_seconds(), 1)
+    except Exception:
+        t['seconds'] = None
+    d['finished_recent'].insert(0, t)
+    d['finished_recent'] = d['finished_recent'][:MAX_FINISHED]
+    return _write(d)
+
+
+def cleanup_stale(max_age_seconds=7200):
+    """把超时还挂着 running 的任务标成 stale（进程被杀时不会调 finish）。"""
+    d = _read()
+    import datetime as dt
+    now = dt.datetime.now()
+    changed = False
+    for tid, t in list(d['tasks'].items()):
+        try:
+            a = dt.datetime.strptime(t['started'], '%Y-%m-%dT%H:%M:%S')
+            if (now - a).total_seconds() > max_age_seconds:
+                t['status'] = 'stale'
+                t['ended'] = _now()
+                d['finished_recent'].insert(0, d['tasks'].pop(tid))
+                changed = True
+        except Exception:
+            pass
+    d['finished_recent'] = d['finished_recent'][:MAX_FINISHED]
+    if changed:
+        _write(d)
+    return changed
+
+
+if __name__ == '__main__':
+    # 自测
+    import sys
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    print('状态文件: %s' % STATUS_FILE)
+    tid = begin('deliver', 'gpt-6.1-sol', '测试任务：写个 42', r'D:\tmp')
+    print('开了任务:', tid)
+    note(tid, '第 1 轮开始')
+    set_progress(tid, round=1, verify='pending')
+    note(tid, '验收通过')
+    finish(tid, 'pass', 1234, 56, '三态：verified_pass')
+    print('结束任务')
+    d = _read()
+    print('当前 running: %d 个' % len(d['tasks']))
+    print('最近完成: %d 条' % len(d['finished_recent']))
+    if d['finished_recent']:
+        t = d['finished_recent'][0]
+        print('  最新: %s %s %ss' % (t['model'], t['status'], t.get('seconds')))

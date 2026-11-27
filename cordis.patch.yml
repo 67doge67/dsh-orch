@@ -1,0 +1,33 @@
+# ============================================================================
+# dsh-orch —— DSH bundle patch
+# ============================================================================
+# 插件挂载声明：DSH 启动时把本插件插进 profile 的配置树。
+#
+# 安装（把插件挂到 profile 的 node_modules 下）：
+#
+#   Windows（指向**插件目录**，不是仓库根，也不需要管理员）：
+#   ★ 先建父目录（全新 profile 上没有，不建会让下一条直接失败）：
+#     PowerShell: New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\.dsh\profiles\desktop\node_modules"
+#     POSIX:      mkdir -p ~/.dsh/profiles/desktop/node_modules
+#
+#     mklink /J "%USERPROFILE%\.dsh\profiles\desktop\node_modules\dsh-orch" "<插件目录绝对路径>"
+#
+#   Linux / macOS：
+#     ln -s "<插件目录绝对路径>" ~/.dsh/profiles/desktop/node_modules/dsh-orch
+#
+#   ⚠️ 把 desktop 换成你实际的 profile 名（看 ~/.dsh/profiles/ 下有哪些）
+#
+#   然后重启 DSH。
+#
+# 为什么是 junction 而不是改 profile 的 yml：
+#   DSH 会扫描 node_modules 里带 `dsh.bundle.patch` 的包，自动加载它的 patch。
+#   所以不需要手动往 profile 的 cordis.patch.yml 里加行 —— 加了反而可能重复。
+#
+# ⚠️ `name:` 必须与安装后的**包名**完全一致（这里是 dsh-orch），否则表现为
+#    「装上了但工具没出现」。
+# ⚠️ junction 要指向**有 package.json 的那一层**（插件根），不是它的父目录。
+# ============================================================================
+
+- insert:
+    - id: dsh-orch
+      name: dsh-orch

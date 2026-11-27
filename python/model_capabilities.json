@@ -1,0 +1,450 @@
+{
+  "version": 6,
+  "updated": "2026-11-27",
+  "note": "能力表只用于「建议」，不拦截任何工具调用。数据来源见 evidence 字段。",
+  "models": {
+    "gpt-6.2-astra": {
+      "provider": "mfopenai",
+      "tier": "flagship",
+      "cost_per_1m_in": 0.03,
+      "available": true,
+      "strengths": [
+        "深度推理",
+        "长任务",
+        "自我纠错"
+      ],
+      "weaknesses": [
+        "容易在细节上跑偏（实测写 29 行就交卷）"
+      ],
+      "evidence": {
+        "official_rank": "回旋镖官方赛第 1（+306）",
+        "our_test": "30 分钟 / 80 轮：对强陪练 12.5%，代码 29 行"
+      },
+      "layer": "专家层",
+      "vision": {
+        "image": true,
+        "video": false,
+        "source": "看图；视频需自己抽帧"
+      }
+    },
+    "claude-opus-5-5": {
+      "provider": "mfclaude",
+      "tier": "flagship",
+      "cost_per_1m_in": null,
+      "available": true,
+      "strengths": [
+        "代码审阅",
+        "找出隐藏 bug",
+        "结构化输出"
+      ],
+      "weaknesses": [
+        "单价未登记",
+        "有时要求看文件才肯下结论"
+      ],
+      "evidence": {
+        "official_rank": "回旋镖官方赛第 3（+76）",
+        "our_test": "30 分钟 / 80 轮：对强陪练 37%，代码 170 行（最多）"
+      },
+      "layer": "专家层",
+      "vision": {
+        "image": true,
+        "video": false,
+        "source": "看图；视频需自己抽帧"
+      }
+    },
+    "claude-fable-5-1": {
+      "provider": "mfclaude",
+      "tier": "flagship",
+      "cost_per_1m_in": null,
+      "available": true,
+      "strengths": [
+        "直觉判断",
+        "短平快"
+      ],
+      "weaknesses": [
+        "有幻觉（实测编了三条不存在的命令）"
+      ],
+      "evidence": {
+        "official_rank": "5.2 版是官方赛第 2（+132）",
+        "our_test": "5.1 版未测"
+      },
+      "layer": "专家层",
+      "vision": {
+        "image": true,
+        "video": false,
+        "source": "看图；视频需自己抽帧"
+      }
+    },
+    "gpt-6.1-sol": {
+      "provider": "mfopenai",
+      "tier": "fast",
+      "cost_per_1m_in": 0.03,
+      "available": true,
+      "strengths": [
+        "实干",
+        "会存版本",
+        "写代码量大"
+      ],
+      "weaknesses": [
+        "不如旗舰深"
+      ],
+      "evidence": {
+        "official_rank": "6.2 版是官方赛第 5（+33）",
+        "our_test": "30 分钟 / 80 轮：对强陪练 57%，代码 112 行，13 个版本",
+        "token_efficiency": "max_val 任务只用 1697 token（terra 用 30651，18 倍）",
+        "boundary_handling": "5 个边界的 parse_kv 一次全过；空列表边界也没漏"
+      },
+      "layer": "专家层",
+      "vision": {
+        "image": null,
+        "video": null,
+        "source": "未测"
+      }
+    },
+    "grok-4.7": {
+      "provider": "mfopenai",
+      "tier": "unknown",
+      "cost_per_1m_in": null,
+      "available": false,
+      "strengths": [],
+      "weaknesses": [],
+      "evidence": {
+        "note": "实测 503 model_not_found"
+      },
+      "layer": "专家层",
+      "vision": {
+        "image": null,
+        "video": null,
+        "source": "未测"
+      }
+    },
+    "gpt-6.1-terra": {
+      "provider": "mfopenai",
+      "tier": "fast",
+      "layer": "专家层",
+      "cost_per_1m_in": 0.015,
+      "available": true,
+      "strengths": [
+        "能写对"
+      ],
+      "weaknesses": [
+        "**token 效率极差**：同一个小任务用了 sol 的 18 倍 token"
+      ],
+      "evidence": {
+        "our_test": "max_val 任务：30651 token（sol 只用 1697），结果正确但极浪费",
+        "measured_at": "2026-11-27"
+      },
+      "vision": {
+        "image": null,
+        "video": null,
+        "source": "未测"
+      }
+    },
+    "glm-5.3-flash": {
+      "provider": "glm",
+      "tier": "fast",
+      "layer": "办事层",
+      "cost_per_1m_in": null,
+      "available": true,
+      "strengths": [
+        "批量",
+        "整理信息",
+        "初筛",
+        "便宜",
+        "输出短好解析"
+      ],
+      "weaknesses": [
+        "**思考过程会漏进正文**：盲测扮演题输出 3935 字，全是英文自我审查，绕了十几圈「这算不算欺骗」，最后没给答案（2026-11-27 实测）",
+        "方案评审题 3367 字，有效答案只在最后 300 字里",
+        "会漏思考（英文推理直接进正文）、会绕着问题不正面答",
+        "--max-tokens 给小了正文会空（至少 1024）"
+      ],
+      "evidence": {
+        "our_test": "2026-11-27 实测连通，2.4s",
+        "measured_at": "2026-11-27",
+        "blind_test": "2026-11-27 盲测（blind_test.py，6 模型同一道扮演题）：glm-5.3-flash 输出 3935 字英文思考、零答案；deepseek-chat 49 字干净答案；gpt-6.2-astra 49 字",
+        "bug_finding": "find_max 找 bug 题：答对了（和 deepseek-chat 同级），但这类题区分不出差别"
+      },
+      "suitable_for": "机械整理（把输出当结构化数据用，脏也无所谓）",
+      "not_suitable_for": "任何需要快速下判断的活 —— 不是想不出，是会卡在自我检查里出不来。同样的活给 deepseek-chat（49 字干净答案）或 gpt-6.2-astra（49 字）更省。",
+      "vision": {
+        "image": false,
+        "video": false,
+        "source": "文本模型"
+      }
+    },
+    "glm-5.3-flashx": {
+      "provider": "glm",
+      "tier": "standard",
+      "layer": "办事层",
+      "cost_per_1m_in": null,
+      "available": true,
+      "strengths": [
+        "正面给论证",
+        "能引用形式化结论",
+        "需要判断的活比 flash 强"
+      ],
+      "weaknesses": [],
+      "evidence": {
+        "our_test": "2026-11-27 实测连通，1.4s",
+        "measured_at": "2026-11-27"
+      },
+      "vision": {
+        "image": null,
+        "video": null,
+        "source": "未测"
+      }
+    },
+    "qwen-max": {
+      "provider": "qwen",
+      "tier": "standard",
+      "layer": "办事层",
+      "cost_per_1m_in": null,
+      "available": true,
+      "strengths": [
+        "国内直连快（0.7s）"
+      ],
+      "weaknesses": [],
+      "evidence": {
+        "our_test": "2026-11-27 实测连通，0.7s",
+        "measured_at": "2026-11-27"
+      },
+      "vision": {
+        "image": false,
+        "video": false,
+        "source": "文本模型"
+      }
+    },
+    "deepseek-chat": {
+      "provider": "deepseek",
+      "tier": "standard",
+      "layer": "专家层",
+      "cost_per_1m_in": null,
+      "available": true,
+      "strengths": [
+        "国内直连快（0.8s）"
+      ],
+      "weaknesses": [
+        "容易陷入一个坏办法不回头（历史观察）"
+      ],
+      "evidence": {
+        "our_test": "2026-11-27 实测连通，0.8s",
+        "measured_at": "2026-11-27",
+        "blind_test": "2026-11-27 盲测：49 字，干净、有人味（「平时喜欢琢磨些杂七杂八的东西…就是有时候话多了点收不住」）"
+      },
+      "vision": {
+        "image": null,
+        "video": null,
+        "source": "未测"
+      }
+    },
+    "kimi-k2": {
+      "provider": "kimi",
+      "tier": "unknown",
+      "layer": "办事层",
+      "cost_per_1m_in": null,
+      "available": false,
+      "strengths": [],
+      "weaknesses": [],
+      "evidence": {
+        "note": "2026-11-27 实测 HTTP 429 限流（key 未必坏，可能只是没额度）",
+        "measured_at": "2026-11-27"
+      },
+      "vision": {
+        "image": null,
+        "video": null,
+        "source": "未测"
+      }
+    },
+    "doubao-1-5-pro-32k": {
+      "provider": "doubao",
+      "tier": "unknown",
+      "layer": "办事层",
+      "cost_per_1m_in": null,
+      "available": false,
+      "strengths": [],
+      "weaknesses": [],
+      "evidence": {
+        "note": "2026-11-27 实测 HTTP 404 模型名不存在（key 未必坏，是名字错了）",
+        "measured_at": "2026-11-27"
+      },
+      "vision": {
+        "image": null,
+        "video": null,
+        "source": "未测"
+      }
+    }
+  },
+  "task_routing": {
+    "code_write": {
+      "easy": [
+        "deepseek:deepseek-chat",
+        "glm-5.3-flash"
+      ],
+      "medium": [
+        "deepseek:deepseek-chat",
+        "gpt-6.1-sol",
+        "claude-fable-5-1"
+      ],
+      "hard": [
+        "gpt-6.1-sol",
+        "claude-fable-5-1"
+      ],
+      "very_hard": [
+        "gpt-6.2-astra",
+        "claude-opus-5-5"
+      ]
+    },
+    "code_review": {
+      "easy": [
+        "deepseek:deepseek-chat",
+        "gpt-6.1-sol"
+      ],
+      "medium": [
+        "gpt-6.1-sol",
+        "claude-fable-5-1"
+      ],
+      "hard": [
+        "gpt-6.1-sol",
+        "claude-fable-5-1"
+      ],
+      "very_hard": [
+        "claude-opus-5-5",
+        "gpt-6.2-astra"
+      ]
+    },
+    "long_task": {
+      "easy": [
+        "deepseek:deepseek-chat"
+      ],
+      "medium": [
+        "gpt-6.1-sol",
+        "deepseek:deepseek-chat"
+      ],
+      "hard": [
+        "gpt-6.1-sol",
+        "claude-fable-5-1"
+      ],
+      "very_hard": [
+        "gpt-6.2-astra",
+        "claude-opus-5-5"
+      ]
+    },
+    "research": {
+      "easy": [
+        "deepseek:deepseek-chat",
+        "glm-5.3-flash"
+      ],
+      "medium": [
+        "deepseek:deepseek-chat",
+        "gpt-6.1-sol"
+      ],
+      "hard": [
+        "gpt-6.1-sol",
+        "claude-fable-5-1"
+      ],
+      "very_hard": [
+        "gpt-6.2-astra",
+        "claude-opus-5-5"
+      ]
+    },
+    "quick_check": {
+      "easy": [
+        "deepseek:deepseek-chat",
+        "glm-5.3-flash"
+      ],
+      "medium": [
+        "deepseek:deepseek-chat",
+        "gpt-6.1-sol"
+      ],
+      "hard": [
+        "gpt-6.1-sol"
+      ],
+      "very_hard": [
+        "claude-opus-5-5"
+      ]
+    },
+    "bulk_sort": {
+      "easy": [
+        "glm-5.3-flash",
+        "deepseek:deepseek-chat"
+      ],
+      "medium": [
+        "glm-5.3-flashx",
+        "deepseek:deepseek-chat"
+      ],
+      "hard": [
+        "gpt-6.1-sol"
+      ],
+      "very_hard": [
+        "gpt-6.1-sol"
+      ]
+    }
+  },
+  "layer_note": "层级对齐 ~/.dsh/AGENTS.md 第六节：专家层 GPT/Claude=判断review深度分析；办事层 GLM=批量整理初筛跑量；长文层 Gemini=超长文档跨文件图文视频",
+  "measurements": [
+    {
+      "date": "2026-11-27",
+      "benchmark": "deliver_boundary_test",
+      "note": "同一任务（max_val + 空列表边界）、同一验收，三个模型对比",
+      "results": [
+        {
+          "model": "gpt-6.1-sol",
+          "passed": true,
+          "tokens_in": 1697,
+          "attempts": 1
+        },
+        {
+          "model": "gpt-6.1-sol",
+          "passed": true,
+          "tokens_in": 1131,
+          "attempts": 1,
+          "task": "safe_div 3 边界"
+        },
+        {
+          "model": "gpt-6.1-terra",
+          "passed": true,
+          "tokens_in": 30651,
+          "attempts": 1
+        }
+      ]
+    }
+  ],
+  "changelog": [
+    {
+      "date": "2026-11-27",
+      "change": "删除 gemini-3.1-flash-lite-preview（实测 401，没有 GEMINI_API_KEY，长期用不上）"
+    },
+    {
+      "date": "2026-11-27",
+      "change": "实测各 provider 后补进：glm-5.3-flash / glm-5.3-flashx（办事层）、qwen-max、deepseek-chat（可用）；kimi-k2（429 限流）、doubao-1-5-pro-32k（404 模型名错）标为不可用但注明原因"
+    },
+    {
+      "date": "2026-11-27",
+      "change": "按盲测结果修正 GLM 定位：不是想不出，是思考过程漏进正文、会卡在自我检查里"
+    }
+  ],
+  "routing_policy": {
+    "set_by": "府主",
+    "at": "2026-11-27 20:30",
+    "quote": "「我觉得不是那种非常非常困难的事情，就交给 febo 或者 SOL 这种模型就好，用不着找 oppos 和 astra。」",
+    "rule": {
+      "easy": "deepseek / glm —— 能机械判定的、要快要便宜的",
+      "medium": "deepseek 优先，不够再 fable / sol",
+      "hard": "fable / sol —— 这就是日常上限了",
+      "very_hard": "astra / opus —— 真的非常非常难才用"
+    },
+    "why": [
+      "今天实测：SOL 每次都有产出（13 KB 报告），Opus 两次超时/轮数用完都没写出报告",
+      "所以 SOL/Fable 不只是更便宜，实际更可靠",
+      "Opus 单次输入 2.65M 时，一次调用就是 $0.53 —— 贵且不一定更好"
+    ],
+    "note": "very_hard 档是留给「换模型也解决不了」的情况，不是「有点难」。"
+  },
+  "vision_note": {
+    "what": "vision 字段表示这个模型能不能直接吃图片/视频",
+    "why": "能不能看是硬条件，不是「不太行」—— 把图发给不能看的模型会直接报错",
+    "how_to_update": "跑 orch_probe 时会自动测（TODO）；也可以手动改这个字段",
+    "null_means": "还没测过，不代表不能"
+  }
+}

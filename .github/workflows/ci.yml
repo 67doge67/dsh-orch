@@ -1,0 +1,104 @@
+name: CI
+
+# 为什么这些检查要上 CI（2026-11-27）：
+#   插件最危险的坏法不是「功能不对」，是「装上跑不起来」。
+#   而这类问题在开发目录里永远发现不了 —— 因为开发目录里什么都对。
+#
+#   所以 CI 要跑的不是「单元测试过不过」，是「打包后能不能跑」：
+#     ① 契约测试（10 个工具的名字/参数/enum 没变）
+#     ② 样例和 schema 一致（用户抄了不会失败）
+#     ③ 发布包完整性（python/ 都在、没有开发机绝对路径）
+#     ④ 端到端（全新临时 DSH_HOME + fake LLM，跑一次完整交付）
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: ['20', '22']
+        # 3.10 也测一下 —— README 说「3.9/3.10 大概能跑」，
+        # 那句话要有验证撑着，不然就是空承诺
+        python: ['3.10', '3.11', '3.12']
+
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.os }} · node ${{ matrix.node }} · py ${{ matrix.python }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: 装 PyYAML
+        run: python -m pip install --upgrade pip pyyaml
+
+      # ---------- ① 契约测试 + 样例测试 ----------
+      - name: 契约与样例测试
+        run: node --test tests/contract.test.mjs tests/examples.test.mjs
+
+      # ---------- ② 发布包完整性 ----------
+      - name: 发布包完整性
+        run: node scripts/verify-package.mjs
+
+      # ---------- ③ Python 语法 ----------
+      - name: Python 语法
+        run: python -m compileall -q python
+
+      # ---------- ④ 每个脚本能 --help（真跑，不是只看语法） ----------
+      - name: 每个入口能启动
+        shell: bash
+        run: |
+          set -e
+          for f in orch_agent.py orch_deliver.py orch_gate.py orch_models.py \
+                   orch_probe.py run_pipeline.py review_loop.py run_many.py \
+                   orch_route.py orch_panel.py orch_config.py; do
+            echo "--- $f"
+            python "python/$f" --help > /dev/null
+          done
+
+      # ---------- ④b 自检（代码本身有没有被改坏） ----------
+      - name: 插件自检
+        run: python orch_doctor.py
+
+      # ---------- ⑤ 端到端（全新临时 DSH_HOME + fake LLM） ----------
+      - name: 端到端交付
+        run: python tests/e2e_deliver.py
+
+      # ---------- ⑥ 测试本身有效（故意改坏必须变红） ----------
+      - name: 反向验证（改坏 schema 必须被测试抓到）
+        shell: bash
+        run: |
+          set -e
+          cp lib/index.js lib/index.js.orig
+          # 把 dispatch 的 model 改回 required: true —— 测试必须失败
+          python - <<'PY'
+          import io, re
+          p = 'lib/index.js'
+          s = io.open(p, encoding='utf-8').read()
+          i = s.find("name: 'orch_dispatch'")
+          j = s.find('parameters:', i)
+          k = s.find('model: {', j)
+          end = s.find('},', k) + 1
+          s2 = s[:end] + "\n          required: true," + s[end:]
+          io.open(p, 'w', encoding='utf-8').write(s2)
+          PY
+          if node --test tests/contract.test.mjs > /dev/null 2>&1; then
+            echo "❌ 改坏了 schema 但测试还是全过 —— 测试有盲区"
+            mv lib/index.js.orig lib/index.js
+            exit 1
+          else
+            echo "✓ 测试正确变红"
+          fi
+          mv lib/index.js.orig lib/index.js

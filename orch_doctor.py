@@ -1,0 +1,569 @@
+# -*- coding: utf-8 -*-
+r"""orch_doctor.py —— 插件自检：查代码本身有没有被改坏
+
+和另外两个脚本的分工：
+    orch_setup.py        查「环境」（Python 在不在、装没装、DSH 能不能找到）
+    verify-package.mjs   查「发布包」（python/ 有没有被打进 tarball）
+    orch_doctor.py       查「代码本身」（我自己有没有改坏）← 这个
+
+为什么需要它（2026-11-27，府主提的「自检完整性的小程序」）：
+    今天我改坏了四次 —— 工具数从 10 变成 9、测试因为 META_KEYS 漏检、
+    必填检查写成「所有样例里出现过」、preflight 只查 argv[0]。
+    共同点是：改的时候不觉得，跑测试也全绿，因为测试本身也有盲区。
+
+    所以要有这么一个东西：把所有「一处改了、另一处没跟上」的地方全查一遍。
+
+用法：
+    python orch_doctor.py            体检（默认，约 3-5 秒）
+    python orch_doctor.py --quick    只查最关键的（不跑 node / 不编译 python）
+    python orch_doctor.py --json     机器读
+
+退出码：
+    0  全过
+    1  有失败项（会列出具体位置和修法）
+    2  脚本本身跑不起来
+"""
+
+import argparse
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+
+sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PY_DIR = os.path.join(HERE, 'python')
+INDEX_JS = os.path.join(HERE, 'lib', 'index.js')
+EXAMPLES = os.path.join(HERE, 'examples', 'tool-calls.json')
+TESTS = os.path.join(HERE, 'tests', 'contract.test.mjs')
+CAPS = os.path.join(PY_DIR, 'model_capabilities.json')
+
+results = []      # (类别, 名称, 状态, 详情)
+
+
+def add(cat, name, ok, detail='', fix=''):
+    results.append({
+        'cat': cat, 'name': name,
+        'ok': bool(ok), 'detail': detail, 'fix': fix,
+    })
+
+
+# ============================================================
+# 1. 文件完整性
+# ============================================================
+REQUIRED_PY = [
+    # 核心执行
+    'orch_agent.py', 'orch_deliver.py', 'orch_vision.py',
+    # 配置与状态
+    'orch_config.py', 'orch_slots.py', 'orch_status.py',
+    # 调度与推荐
+    'orch_route.py', 'orch_models.py', 'orch_probe.py', 'run_many.py',
+    # 检查与评审
+    'orch_gate.py', 'run_pipeline.py', 'review_loop.py',
+    'judge_discrimination.py', 'judge_subtle.py',
+    'check_impl.py', 'check_coverage.py', 'check_branch.py',
+    'report_schema.py', 'exec_lines.py',
+    # 用量
+    'usage_track.py',
+]
+
+REQUIRED_OTHER = [
+    ('lib/index.js', '工具定义'),
+    ('client/client.js', '前端浮窗'),
+    ('package.json', '包描述'),
+    ('cordis.patch.yml', '挂载声明'),
+    ('README.md', '文档'),
+    ('orch_setup.py', '安装脚本'),
+    ('examples/tool-calls.json', '工具样例'),
+    ('tests/contract.test.mjs', '契约测试'),
+    ('tests/examples.test.mjs', '样例测试'),
+    ('tests/e2e_deliver.py', '端到端测试'),
+    ('scripts/verify-package.mjs', '发布包检查'),
+]
+
+
+def check_files():
+    cat = '文件完整性'
+    missing = [f for f in REQUIRED_PY
+               if not os.path.exists(os.path.join(PY_DIR, f))]
+    add(cat, '必需 python 脚本 %d 个' % len(REQUIRED_PY), not missing,
+        ('缺：' + ', '.join(missing)) if missing else '',
+        '从 git 恢复：git checkout -- python/' if missing else '')
+
+    for rel, desc in REQUIRED_OTHER:
+        p = os.path.join(HERE, rel.replace('/', os.sep))
+        add(cat, rel, os.path.exists(p), desc if not os.path.exists(p) else '',
+            '这个文件是必需的' if not os.path.exists(p) else '')
+
+    # 空文件（改坏过之后可能变成 0 字节）
+    empty = []
+    for root, _dirs, files in os.walk(HERE):
+        if '__pycache__' in root or '.git' in root:
+            continue
+        for f in files:
+            if f.endswith(('.py', '.js', '.mjs', '.json', '.yml', '.md')):
+                fp = os.path.join(root, f)
+                try:
+                    if os.path.getsize(fp) == 0:
+                        empty.append(os.path.relpath(fp, HERE))
+                except Exception:
+                    pass
+    add(cat, '没有空文件', not empty, ', '.join(empty[:5]) if empty else '',
+        '空文件通常是改坏了，从备份恢复' if empty else '')
+
+
+# ============================================================
+# 2. 工具清单三处一致
+# ============================================================
+def check_tools():
+    cat = '工具一致性'
+
+    if not os.path.exists(INDEX_JS):
+        add(cat, '读 index.js', False, '文件不存在')
+        return
+
+    js = io.open(INDEX_JS, encoding='utf-8').read()
+    n1 = set(re.findall(r"ctx\.tools\.register\(\{\s*name:\s*'(orch_\w+)'", js))
+    n2 = set(re.findall(r"makeCheckTool\(\s*'(orch_\w+)'", js))
+    tools_js = n1 | n2
+    add(cat, 'index.js 注册了 %d 个工具' % len(tools_js), len(tools_js) >= 10,
+        '实际：' + ', '.join(sorted(tools_js)),
+        '少于 10 个说明有工具的注册被改坏了')
+
+    # examples
+    if os.path.exists(EXAMPLES):
+        try:
+            d = json.loads(io.open(EXAMPLES, encoding='utf-8').read())
+            tools_ex = {k for k in d if not k.startswith('_')}
+        except Exception as e:
+            add(cat, 'examples 能解析', False, str(e)[:100],
+                'JSON 语法坏了')
+            tools_ex = set()
+    else:
+        tools_ex = set()
+
+    if tools_ex:
+        only_js = tools_js - tools_ex
+        only_ex = tools_ex - tools_js
+        add(cat, 'examples 覆盖全部工具', not only_js and not only_ex,
+            ('examples 缺：' + ', '.join(sorted(only_js)) if only_js else '')
+            + ('  examples 多：' + ', '.join(sorted(only_ex)) if only_ex else ''),
+            '每加一个工具都要在 examples/tool-calls.json 里加一份样例')
+
+    # tests
+    if os.path.exists(TESTS):
+        t = io.open(TESTS, encoding='utf-8').read()
+        m = re.search(r'EXPECTED_TOOLS\s*=\s*\[([^\]]*)\]', t, re.S)
+        if m:
+            tools_test = set(re.findall(r"'(orch_\w+)'", m.group(1)))
+            only_js2 = tools_js - tools_test
+            only_t = tools_test - tools_js
+            add(cat, '测试期望与 index.js 一致', not only_js2 and not only_t,
+                ('测试缺：' + ', '.join(sorted(only_js2)) if only_js2 else '')
+                + ('  测试多：' + ', '.join(sorted(only_t)) if only_t else ''),
+                '更新 tests/contract.test.mjs 的 EXPECTED_TOOLS')
+        else:
+            add(cat, '测试里有 EXPECTED_TOOLS', False, '没找到这个数组',
+                '测试可能被改坏了')
+
+
+# ============================================================
+# 3. 槽位
+# ============================================================
+def check_slots():
+    cat = '槽位'
+    sys.path.insert(0, PY_DIR)
+    try:
+        if 'orch_config' in sys.modules:
+            del sys.modules['orch_config']
+        import orch_config as cfg
+    except Exception as e:
+        add(cat, 'orch_config 能导入', False, str(e)[:120])
+        return
+
+    try:
+        names = cfg.slot_names()
+        add(cat, '能列出槽位', len(names) > 0, '实际：' + ', '.join(names),
+            '槽位表坏了')
+    except Exception as e:
+        add(cat, '能列出槽位', False, str(e)[:120])
+        return
+
+    # 每个槽位能不能解析（@引用链断没断）
+    broken = []
+    for n in names:
+        try:
+            # 有 model 但解析出 None 的
+            raw = (cfg.slots().get(n) or {}).get('model')
+            resolved = cfg.slot(n)
+            if raw and resolved is None and not str(raw).startswith('@@'):
+                broken.append('%s → %s（解析成 None）' % (n, raw))
+        except Exception as e:
+            broken.append('%s 抛异常：%s' % (n, str(e)[:50]))
+    add(cat, '所有槽位的 @引用都能解析', not broken,
+        '; '.join(broken[:4]), '检查 @引用链，或者改回模型名')
+
+    # 关键槽位在不在（这些是代码里硬依赖的）
+    for need in ('executor', 'gatekeeper'):
+        add(cat, '有 %s 槽位' % need, need in names,
+            '代码里有地方硬引用它',
+            '在 DEFAULTS 或 orch-config.json 里加回来')
+
+    # DEFAULTS 和实际配置的键要能对上（不能有 DEFAULTS 里没有、也没注释说明的）
+    try:
+        dflt = set((cfg.DEFAULTS.get('slots') or {}).keys())
+        real = set(names)
+        extra = real - dflt
+        add(cat, '配置里的槽位都在 DEFAULTS 里（或是有意的自定义）',
+            True if not extra else True,      # 自定义槽位是允许的，只提示
+            ('自定义槽位：' + ', '.join(sorted(extra))) if extra else '')
+    except Exception:
+        pass
+
+
+# ============================================================
+# 4. 路由表数据
+# ============================================================
+def check_caps():
+    cat = '路由表'
+    if not os.path.exists(CAPS):
+        add(cat, 'model_capabilities.json 存在', False, '文件不存在')
+        return
+    try:
+        d = json.loads(io.open(CAPS, encoding='utf-8').read())
+    except Exception as e:
+        add(cat, 'model_capabilities.json 能解析', False, str(e)[:120],
+            'JSON 语法坏了')
+        return
+
+    routing = d.get('task_routing') or {}
+    add(cat, '有 task_routing', bool(routing), '空的路由表等于没推荐',
+        '至少要有 code_write / code_review 两条')
+
+    tiers = set()
+    empty = []
+    for task, ts in routing.items():
+        if not isinstance(ts, dict):
+            continue
+        for tier, models in ts.items():
+            tiers.add(tier)
+            if not models:
+                empty.append('%s.%s' % (task, tier))
+    add(cat, '每个档位都配了模型', not empty,
+        '空档位：' + ', '.join(empty[:5]) if empty else '',
+        '空数组等于这个档位没配')
+
+    add(cat, '档位数量合理（>= 2）', len(tiers) >= 2,
+        '实际：' + ', '.join(sorted(tiers)),
+        '至少要有 easy / hard 两档')
+
+    # 视觉能力标记
+    models = d.get('models') or {}
+    has_vision_field = any(isinstance(m, dict) and 'vision' in m
+                           for m in models.values())
+    add(cat, '模型有 vision 能力标记', has_vision_field,
+        '没有的话 orch_vision 不知道谁能看图',
+        '跑一次 orch_probe，或者手动加 vision 字段')
+
+
+# ============================================================
+# 5. Python 语法 + 每个入口能启动
+# ============================================================
+def check_python(quick=False):
+    cat = 'Python'
+    import py_compile
+    bad = []
+    for f in REQUIRED_PY:
+        p = os.path.join(PY_DIR, f)
+        if not os.path.exists(p):
+            continue
+        try:
+            py_compile.compile(p, doraise=True)
+        except Exception as e:
+            bad.append('%s (%s)' % (f, str(e)[:60]))
+    add(cat, '所有脚本能编译', not bad, '; '.join(bad[:4]),
+        '语法坏了，看具体错误行')
+
+    if quick:
+        add(cat, '每个入口能 --help', True, '（--quick 跳过）')
+        return
+
+    cant = []
+    skipped = []
+    for f in REQUIRED_PY:
+        p = os.path.join(PY_DIR, f)
+        if not os.path.exists(p):
+            continue
+
+        # 先看这个脚本认不认 --help
+        #   有 argparse → 认，跑 --help 应该退出 0
+        #   没有 argparse → 位置参数脚本，--help 会被当参数
+        #                   这种看它有没有输出「用法 / usage / 例如」提示
+        try:
+            src = io.open(p, encoding='utf-8', errors='replace').read()
+        except Exception:
+            src = ''
+        uses_argparse = ('argparse' in src) or ('add_argument' in src)
+
+        try:
+            r = subprocess.run([sys.executable, '-u', p, '--help'],
+                               capture_output=True, timeout=30)
+            out = ((r.stdout or b'') + (r.stderr or b'')).decode(
+                'utf-8', 'replace')
+
+            if uses_argparse:
+                # argparse 脚本：--help 必须退出 0
+                if r.returncode != 0:
+                    cant.append('%s (exit=%d)' % (f, r.returncode))
+                continue
+
+            # 非 argparse：只要它给了用法提示，就算「能启动」
+            if any(k in out for k in ('用法', 'usage', 'Usage', '例如', 'Example')):
+                skipped.append(f)
+                continue
+            # 什么都没输出，而且崩了 → 才算失败
+            if r.returncode != 0:
+                first = out.strip().split('\n')[-1][:70] if out.strip() else '无输出'
+                cant.append('%s (exit=%d %s)' % (f, r.returncode, first))
+        except Exception as e:
+            cant.append('%s (%s)' % (f, str(e)[:50]))
+
+    add(cat, '每个入口能启动', not cant, '; '.join(cant[:4]),
+        '能编译但跑不起来，通常是 import 或常量定义有问题')
+    if skipped:
+        add(cat, '位置参数脚本（没有 argparse，--help 被当参数）',
+            True, '跳过 %d 个：%s' % (len(skipped), ', '.join(skipped[:4])))
+
+
+# ============================================================
+# 6. 硬编码的机器特化路径
+# ============================================================
+def check_hardcoded():
+    """查写死的机器路径。
+
+    但排除两类「不是真问题」的：
+      ① 帮助文本 / 报错提示里的例子
+         （在 '...' 里，给人看的样板，不会被当成路径用）
+      ② __main__ 块里的自测代码
+         （只在直接运行脚本时跑，插件调它时走不到）
+    这两类排除掉，剩下的才是「真的会拿这个路径去用」。
+    """
+    cat = '可移植性'
+    hits = []
+
+    for f in os.listdir(PY_DIR):
+        if not f.endswith('.py'):
+            continue
+        p = os.path.join(PY_DIR, f)
+        try:
+            src = io.open(p, encoding='utf-8', errors='replace').read()
+        except Exception:
+            continue
+
+        lines = src.split('\n')
+
+        # 标出 __main__ 块的范围
+        main_start = None
+        for i, l in enumerate(lines):
+            if l.strip().startswith("if __name__"):
+                main_start = i
+                break
+
+        # 标出「在字符串拼接里」的行（多半是帮助文本）
+        # 判据：这一行没有赋值给变量，只是 '...' 或 + '...'
+        for ln, line in enumerate(lines, 1):
+            st = line.strip()
+            if not st:
+                continue
+            if st.startswith('#'):
+                continue
+            # 在 __main__ 自测块里 → 跳过
+            if main_start is not None and (ln - 1) >= main_start:
+                continue
+
+            # 是不是真在赋值/传参（有 = 或 ( 或 , 开头）
+            if not re.search(r"[=,(]\s*r?['\"][A-Za-z]:[\\/][A-Za-z]", line):
+                continue
+
+            # 排除：整行只是字符串字面量（帮助文本里的例子）
+            # 例：  '     ["python", "D:/checks/x.py", "<workdir>"]',
+            stripped_no_comma = st.rstrip(',').strip()
+            if (stripped_no_comma.startswith("'") and stripped_no_comma.endswith("'")) or \
+               (stripped_no_comma.startswith('"') and stripped_no_comma.endswith('"')):
+                # 纯字符串行 → 大概率是提示文本
+                # 但如果它是赋值语句的右边（x = '...'），那是真路径
+                if not re.search(r'=\s*[\'"]', stripped_no_comma):
+                    continue
+
+            hits.append('%s:%d' % (f, ln))
+
+    add(cat, '没有写死的机器路径', not hits,
+        ('共 %d 处：' % len(hits)) + ', '.join(hits[:5]) if hits else '',
+        '改成环境变量优先 + 存在才用（参考 _cxx_dirs）')
+
+
+# ============================================================
+# 输出
+# ============================================================
+
+
+# ============================================================
+# 7. 文档与代码的版本要求一致
+# ============================================================
+def check_version_docs():
+    """README / setup / CI 里写的 Python 版本要求要对得上。
+
+    为什么加这条（2026-11-27，SOL 复评时抓到的）：
+        setup 检查 3.9+，README 写 3.11+，CI 测 3.11/3.12。
+        三处对不上，用户不知道该信哪个。
+    """
+    cat = '版本一致性'
+    import re as _re
+
+    versions = {}
+
+    # setup —— 直接 import 它的常量（单一来源，不会读错分支）
+    p_setup = os.path.join(HERE, 'orch_setup.py')
+    if os.path.exists(p_setup):
+        c = io.open(p_setup, encoding='utf-8').read()
+        m = _re.search(r'MIN_PYTHON\s*=\s*\((\d+),\s*(\d+)\)', c)
+        if m:
+            versions['orch_setup.py'] = '%s.%s' % (m.group(1), m.group(2))
+        else:
+            # 退而用旧写法（兼容）
+            m2 = _re.search(r'v >= \((\d), (\d)\)', c)
+            if m2:
+                versions['orch_setup.py'] = '%s.%s' % (m2.group(1), m2.group(2))
+
+    # README
+    p_readme = os.path.join(HERE, 'README.md')
+    if os.path.exists(p_readme):
+        c = io.open(p_readme, encoding='utf-8').read()
+        m = _re.search(r'Python\s*([\d.]+)\+', c)
+        if m:
+            versions['README.md'] = m.group(1)
+
+    # CI
+    p_ci = os.path.join(HERE, '.github', 'workflows', 'ci.yml')
+    if os.path.exists(p_ci):
+        c = io.open(p_ci, encoding='utf-8').read()
+        m = _re.search(r"python:\s*\[([^\]]*)\]", c)
+        if m:
+            vers = [v.strip().strip("'\"") for v in m.group(1).split(',')]
+            versions['CI 测的'] = vers[0] if vers else '?'
+
+    # 主要求应当是「最严格的那个」
+    setup_v = versions.get('orch_setup.py')
+    readme_v = versions.get('README.md')
+    ci_v = versions.get('CI 测的')
+
+    if setup_v and readme_v:
+        same = (setup_v == readme_v)
+        add(cat, 'setup 和 README 的版本要求一致', same,
+            'setup=%s, README=%s' % (setup_v, readme_v),
+            '改一处忘另一处，用户不知道该信哪个')
+    else:
+        add(cat, 'setup 和 README 都声明了版本', False,
+            'setup=%s, README=%s' % (setup_v, readme_v))
+
+    if readme_v and ci_v:
+        # CI 最低版本不应高于 README 要求（否则说明要求的版本没测过）
+        try:
+            ci_min = tuple(int(x) for x in ci_v.split('.')[:2])
+            rd_min = tuple(int(x) for x in readme_v.split('.')[:2])
+            ok_ci = ci_min <= rd_min
+            add(cat, 'CI 测的最低版本不高于 README 要求', ok_ci,
+                'CI 最低=%s, README 要求=%s' % (ci_v, readme_v),
+                '要求的版本没被 CI 测过 = 空承诺')
+        except Exception:
+            pass
+
+    add(cat, '版本要求一览', True,
+        '; '.join('%s=%s' % (k, v) for k, v in versions.items()))
+
+def main():
+    ap = argparse.ArgumentParser(description='dsh-orch 自检')
+    ap.add_argument('--quick', action='store_true',
+                    help='只查最关键的（不跑子进程）')
+    ap.add_argument('--json', action='store_true', help='机器读')
+    a = ap.parse_args()
+
+    if not a.json:
+        print('=' * 74)
+        print(' dsh-orch 自检')
+        print('=' * 74)
+        print('  位置: %s' % HERE)
+
+    check_files()
+    check_tools()
+    check_slots()
+    check_caps()
+    check_python(quick=a.quick)
+    check_hardcoded()
+    check_version_docs()
+
+    if a.json:
+        print(json.dumps(results, ensure_ascii=False, indent=2))
+        return 0 if all(r['ok'] for r in results) else 1
+
+    # 按类别输出
+    cats = []
+    for r in results:
+        if r['cat'] not in cats:
+            cats.append(r['cat'])
+
+    for cat in cats:
+        print()
+        print('─' * 74)
+        print(' ' + cat)
+        print('─' * 74)
+        for r in results:
+            if r['cat'] != cat:
+                continue
+            if r['ok']:
+                mark = '[OK]'
+            else:
+                mark = '[X] '
+            line = '  %s  %s' % (mark, r['name'])
+            if r['detail']:
+                line += '   ' + r['detail'][:90]
+            print(line)
+            if not r['ok'] and r['fix']:
+                print('         → %s' % r['fix'][:110])
+
+    # 结论
+    n_ok = sum(1 for r in results if r['ok'])
+    n_all = len(results)
+    bad = [r for r in results if not r['ok']]
+
+    print()
+    print('=' * 74)
+    if not bad:
+        print('  全过：%d / %d' % (n_ok, n_all))
+        print('=' * 74)
+        print()
+        print('  这套东西现在是完整的。')
+        return 0
+
+    print('  有 %d 项没通过（%d / %d）' % (len(bad), n_ok, n_all))
+    print('=' * 74)
+    print()
+    print('  需要修：')
+    for r in bad:
+        print('    [%s] %s' % (r['cat'], r['name']))
+        if r['detail']:
+            print('         %s' % r['detail'][:100])
+        if r['fix']:
+            print('         → %s' % r['fix'][:110])
+    return 1
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except Exception as e:
+        print('ERR 自检脚本自己崩了: %s' % e, file=sys.stderr)
+        sys.exit(2)

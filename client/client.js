@@ -1,0 +1,392 @@
+// SPDX-License-Identifier: MIT
+// client/client.js — dsh-orch 浏览器半侧：编排面板的悬浮入口
+//
+// 做什么：在聊天界面右下角（Memory 按钮上方）加一个「编排」按钮，
+// 点开是一个抽屉，里面 iframe 加载本机的编排面板页面
+// （orch_panel.py 起的 http://127.0.0.1:8765/）。
+//
+// 为什么这么做（而不是完整重写一个 React 面板）：
+//   面板的数据来自 ~/.dsh/orch-status.json，那个文件是 Python 侧写的。
+//   浏览器直接读不到本地文件，所以要有个 HTTP 服务转发 ——
+//   orch_panel.py 就是这个服务，它已经在跑了。
+//   客户端只负责「按钮 + 抽屉 + iframe」，不碰数据，坏不了主流程。
+//
+// 参考了 dsh-memento 的做法：
+//   · window.__ModuleLoader__.load({ id, factory })
+//   · factory(require) 里 require('react') 取宿主内置 react
+//   · FAB 不走 slot，自己 document.createElement 挂到 body
+//   · 位置存 localStorage，可拖动（阈值 4px 区分拖动和点击）
+
+;(function () {
+  'use strict'
+  if (typeof window === 'undefined' || !window.__ModuleLoader__ || !window.__ModuleLoader__.load) return
+
+  window.__ModuleLoader__.load({
+    id: 'dsh-orch',
+    factory: function (require) {
+      // 宿主内置 react（不强制用，FAB 是纯 DOM）
+      let react = null
+      try { react = require('react') } catch (e) { /* 没有也能跑 */ }
+
+      const PANEL_URL = 'http://127.0.0.1:8765/'
+      const FAB_ID = 'orch-fab'
+      const DRAWER_ID = 'orch-drawer'
+      const POS_KEY = 'dsh.orch.fab.position.v1'
+      const MARGIN = 8
+      const DRAG_THRESHOLD = 4
+
+      let fab = null
+      let drawer = null
+      let drawerOpen = false
+
+      // ── 样式 ──────────────────────────────────────────────────
+      const CSS = `
+        #${FAB_ID} {
+          position: fixed;
+          right: 16px;
+          bottom: 108px;              /* Memory 在 56px，这个放它上面 */
+          z-index: 2147483000;
+          padding: 7px 13px;
+          border: 1px solid #4a3f7a;
+          border-radius: 999px;
+          background: #14101f;
+          color: #a78bfa;
+          font: 12px/1.4 system-ui, "Segoe UI", "Microsoft YaHei", sans-serif;
+          cursor: grab;
+          touch-action: none;
+          user-select: none;
+          box-shadow: 0 4px 14px rgba(0,0,0,.4);
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          transition: border-color .15s, color .15s;
+        }
+        #${FAB_ID}:hover { border-color: #7c5cff; color: #c4b5fd; }
+        #${FAB_ID} .dot {
+          width: 7px; height: 7px; border-radius: 50%;
+          background: #4a4458; transition: background .2s;
+        }
+        #${FAB_ID}.live .dot {
+          background: #4d9fff;
+          box-shadow: 0 0 7px #4d9fff;
+          animation: orchPulse 1.6s ease-in-out infinite;
+        }
+        #${FAB_ID} .n {
+          font-size: 11px; color: #6b6480;
+        }
+        @keyframes orchPulse {
+          0%,100% { opacity: 1 } 50% { opacity: .35 }
+        }
+        #${DRAWER_ID} {
+          position: fixed;
+          right: 16px;
+          bottom: 148px;
+          width: min(880px, calc(100vw - 40px));
+          height: min(660px, calc(100vh - 200px));
+          z-index: 2147483001;
+          background: #0f1115;
+          border: 1px solid #2a2f3a;
+          border-radius: 12px;
+          box-shadow: 0 12px 40px rgba(0,0,0,.55);
+          display: none;
+          overflow: hidden;
+          flex-direction: column;
+        }
+        #${DRAWER_ID}.open { display: flex; }
+        #${DRAWER_ID} .head {
+          display: flex; align-items: center; gap: 10px;
+          padding: 9px 12px;
+          border-bottom: 1px solid #2a2f3a;
+          background: #171a21;
+          font: 12px/1.4 system-ui, "Segoe UI", "Microsoft YaHei", sans-serif;
+          color: #8b93a5;
+          flex: 0 0 auto;
+        }
+        #${DRAWER_ID} .head b { color: #e6e9ef; font-weight: 600; font-size: 13px; }
+        #${DRAWER_ID} .head .sp { flex: 1; }
+        #${DRAWER_ID} .head a, #${DRAWER_ID} .head button {
+          font: inherit; color: #8b93a5; background: #1e222b;
+          border: 1px solid #2a2f3a; border-radius: 6px;
+          padding: 3px 9px; cursor: pointer; text-decoration: none;
+        }
+        #${DRAWER_ID} .head a:hover, #${DRAWER_ID} .head button:hover {
+          color: #e6e9ef; border-color: #3d4452;
+        }
+        #${DRAWER_ID} iframe {
+          flex: 1 1 auto; width: 100%; border: 0; background: #0f1115;
+        }
+        #${DRAWER_ID} .err {
+          padding: 18px 20px;
+          font: 13px/1.7 system-ui, "Segoe UI", "Microsoft YaHei", sans-serif;
+          color: #ffb3b3;
+        }
+        #${DRAWER_ID} .err code {
+          background: #1e222b; padding: 2px 6px; border-radius: 4px;
+          color: #cfe1f7; font-size: 12px;
+        }
+        #${DRAWER_ID} .err .cmd {
+          display: block; margin: 10px 0; padding: 10px 12px;
+          background: #161a22; border: 1px solid #2a2f3a; border-radius: 8px;
+          color: #a5d6ff; font-family: Consolas, monospace; font-size: 12px;
+          user-select: all;
+        }
+      `
+
+      function installStyle() {
+        if (document.getElementById('orch-fab-style')) return
+        const tag = document.createElement('style')
+        tag.id = 'orch-fab-style'
+        tag.textContent = CSS
+        document.head.appendChild(tag)
+      }
+
+      // ── 位置（localStorage，可拖动）──────────────────────────
+      function loadPos() {
+        try {
+          const raw = window.localStorage.getItem(POS_KEY)
+          if (!raw) return null
+          const p = JSON.parse(raw)
+          if (typeof p.right === 'number' && typeof p.bottom === 'number') return p
+        } catch (e) { /* ignore */ }
+        return null
+      }
+
+      function savePos(right, bottom) {
+        try {
+          window.localStorage.setItem(POS_KEY, JSON.stringify({ right, bottom }))
+        } catch (e) { /* ignore */ }
+      }
+
+      function applyPos() {
+        if (!fab) return
+        const p = loadPos()
+        if (p) {
+          fab.style.right = p.right + 'px'
+          fab.style.bottom = p.bottom + 'px'
+        }
+      }
+
+      // ── 抽屉 ─────────────────────────────────────────────────
+      function buildDrawer() {
+        if (drawer) return drawer
+        drawer = document.createElement('div')
+        drawer.id = DRAWER_ID
+        drawer.innerHTML = [
+          '<div class="head">',
+          '  <b>编排面板</b>',
+          '  <span class="sp"></span>',
+          '  <a href="' + PANEL_URL + '" target="_blank" rel="noopener">在新标签打开</a>',
+          '  <button type="button" data-act="reload">刷新</button>',
+          '  <button type="button" data-act="close">关闭</button>',
+          '</div>',
+        ].join('')
+        // iframe 单独建，挂 onload/onerror（这才是真正的「服务在不在」判断）
+        attachFrame(drawer)
+        drawer.addEventListener('click', (ev) => {
+          const t = ev.target
+          if (t && t.getAttribute && t.getAttribute('data-act') === 'close') {
+            toggleDrawer(false)
+            return
+          }
+          if (t && t.getAttribute && t.getAttribute('data-act') === 'reload') {
+            attachFrame(drawer)
+            return
+          }
+          // 点空白处不关闭（里面是 iframe，点不到外层）
+        })
+        document.body.appendChild(drawer)
+        return drawer
+      }
+
+      function attachFrame(host) {
+        const old = host.querySelector('iframe, .err')
+        if (old) old.remove()
+        const f = document.createElement('iframe')
+        f.title = '编排面板'
+        f.src = PANEL_URL + '?t=' + Date.now()
+        f.style.opacity = '0'
+        f.addEventListener('load', () => {
+          f.style.opacity = '1'
+          fabBadge(true)
+        })
+        f.addEventListener('error', () => {
+          f.remove()
+          showOfflineHintIn(host)
+          fabBadge(false)
+        })
+        host.appendChild(f)
+        // 兜底：3 秒还没 load 就提示（iframe 无响应时 load 可能不触发）
+        window.setTimeout(() => {
+          if (!host.querySelector('iframe')) return
+          if (f.style.opacity === '0') {
+            // 还没 load 成功过 —— 给个可点的提示，但不强制移除 iframe
+            f.style.opacity = '1'
+          }
+        }, 3000)
+        return f
+      }
+
+      function fabBadge(online) {
+        if (!fab) return
+        fab.dataset.online = online ? '1' : '0'
+        if (!online) {
+          fab.classList.remove('live')
+          const el = fab.querySelector('.n')
+          if (el) el.textContent = ''
+          fab.title = '编排面板（服务没起来）'
+        }
+      }
+
+      function showOfflineHint() {
+        showOfflineHintIn(drawer)
+      }
+
+      function showOfflineHintIn(host) {
+        if (!host) return
+        const f = host.querySelector('iframe')
+        if (f) f.remove()
+        const hint = document.createElement('div')
+        hint.className = 'err'
+        hint.innerHTML = [
+          '<div>编排面板服务好像没起来（<code>' + PANEL_URL + '</code>）。</div>',
+          '<div>在终端跑这个就能起来：</div>',
+          '<span class="cmd">python orch_setup.py</span>',
+          '<div>起好之后点上面的「刷新」。</div>',
+        ].join('')
+        host.appendChild(hint)
+      }
+
+      function toggleDrawer(open) {
+        const d = buildDrawer()
+        const want = (typeof open === 'boolean') ? open : !drawerOpen
+        drawerOpen = want
+        if (want) {
+          // 抽屉第一次打开、或者上次失败了，就重建 iframe
+          if (!d.querySelector('iframe')) attachFrame(d)
+          d.classList.add('open')
+          refreshBadge()
+        } else {
+          d.classList.remove('open')
+        }
+      }
+
+      // ── 状态徽标（有任务在跑就脉冲 + 显示数量）──────────────
+      function refreshBadge() {
+        if (!fab) return
+        // 用 no-cors 探一下服务在不在（拿不到内容也能知道连不连得上）
+        fetch(PANEL_URL + 'api/status', { cache: 'no-store' })
+          .then((r) => r.json())
+          .then((d) => {
+            const n = d && d.tasks ? Object.keys(d.tasks).length : 0
+            fab.classList.toggle('live', n > 0)
+            const el = fab.querySelector('.n')
+            if (el) el.textContent = n > 0 ? String(n) : ''
+            fab.title = n > 0 ? (n + ' 个任务在跑') : '编排面板（当前没有任务）'
+            fab.dataset.online = '1'
+          })
+          .catch(() => {
+            // ⚠ 这里不能当成「服务挂了」——跨域请求失败和真挂了在浏览器里
+            // 表现一样（都是 catch）。之前就这样误判过：
+            // DSH 在 58285，面板在 8765，CORS 没配好 → fetch 被拦 →
+            // 弹「服务没起来」，其实服务好好的。
+            // 现在：只在徽标上保持「未知」，真正的离线判断交给 iframe 的 onerror。
+            fab.classList.remove('live')
+            const el = fab.querySelector('.n')
+            if (el) el.textContent = ''
+            fab.title = '编排面板（状态未知，点开看看）'
+            fab.dataset.online = 'unknown'
+          })
+      }
+
+      // ── FAB ──────────────────────────────────────────────────
+      function buildFab() {
+        if (fab) return fab
+        fab = document.createElement('div')
+        fab.id = FAB_ID
+        fab.innerHTML = '<span class="dot"></span><span>编排</span><span class="n"></span>'
+        fab.title = '编排面板'
+        document.body.appendChild(fab)
+        applyPos()
+
+        // 拖动 + 点击
+        let sx = 0, sy = 0, moved = false, dragging = false, startRight = 16, startBottom = 108
+
+        fab.addEventListener('pointerdown', (ev) => {
+          if (ev.button !== 0) return
+          dragging = true
+          moved = false
+          sx = ev.clientX
+          sy = ev.clientY
+          const cs = window.getComputedStyle(fab)
+          startRight = parseFloat(cs.right) || 16
+          startBottom = parseFloat(cs.bottom) || 108
+          fab.style.cursor = 'grabbing'
+          try { fab.setPointerCapture(ev.pointerId) } catch (e) { /* ignore */ }
+        })
+
+        fab.addEventListener('pointermove', (ev) => {
+          if (!dragging) return
+          const dx = ev.clientX - sx
+          const dy = ev.clientY - sy
+          if (!moved && Math.abs(dx) + Math.abs(dy) > DRAG_THRESHOLD) moved = true
+          if (!moved) return
+          const right = Math.max(MARGIN, Math.min(window.innerWidth - 80, startRight - dx))
+          const bottom = Math.max(MARGIN, Math.min(window.innerHeight - 40, startBottom - dy))
+          fab.style.right = right + 'px'
+          fab.style.bottom = bottom + 'px'
+        })
+
+        fab.addEventListener('pointerup', (ev) => {
+          if (!dragging) return
+          dragging = false
+          fab.style.cursor = 'grab'
+          try { fab.releasePointerCapture(ev.pointerId) } catch (e) { /* ignore */ }
+          if (moved) {
+            const cs = window.getComputedStyle(fab)
+            savePos(parseFloat(cs.right) || 16, parseFloat(cs.bottom) || 108)
+          } else {
+            toggleDrawer()
+          }
+        })
+
+        fab.addEventListener('pointercancel', () => {
+          dragging = false
+          fab.style.cursor = 'grab'
+        })
+
+        // 每 5 秒刷一次徽标（轻量，只读一个 JSON）
+        setInterval(refreshBadge, 5000)
+        refreshBadge()
+        return fab
+      }
+
+      // ── 客户端插件定义 ───────────────────────────────────────
+      function apply(ctx) {
+        if (typeof document === 'undefined') return
+        installStyle()
+        // 等 DOM 就绪
+        if (document.body) {
+          buildFab()
+        } else {
+          document.addEventListener('DOMContentLoaded', buildFab, { once: true })
+        }
+        // 窗口缩放时把按钮收回可视区
+        window.addEventListener('resize', () => {
+          if (!fab) return
+          const cs = window.getComputedStyle(fab)
+          const r = parseFloat(cs.right) || 16
+          const b = parseFloat(cs.bottom) || 108
+          fab.style.right = Math.min(r, window.innerWidth - 80) + 'px'
+          fab.style.bottom = Math.min(b, window.innerHeight - 40) + 'px'
+        })
+        console.log('[dsh-orch] 编排面板入口已挂载（端口 8765）')
+      }
+
+      return {
+        name: 'orch-client',
+        inject: ['slots'],   // 和 memento 一样只写 slots（FAB 不依赖它，但保持接口一致）
+        apply,
+      }
+    },
+  })
+})()

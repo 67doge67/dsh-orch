@@ -1,0 +1,12 @@
+# 换行符统一：仓库里存 LF，Windows 检出成 CRLF
+# （不加这个，每次 git add 都会警告 "LF will be replaced by CRLF"）
+* text=auto eol=lf
+
+# 这些是二进制，别动换行符
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.zip binary
+*.exe binary
+*.7z binary

@@ -1,0 +1,216 @@
+{
+  "_about": {
+    "what": "10 个工具的完整调用样例。每个都是能直接复制去用的 JSON（换成你自己的路径/模型）。",
+    "why": "只有字段名不够 —— 用户需要知道「填什么、会发生什么副作用、返回长什么样」。",
+    "side_effect_levels": {
+      "none": "只读或只返回文本，不动文件、不执行命令",
+      "local": "只在本机工作目录里读写，不执行外部命令",
+      "exec": "会执行命令（模型能跑 python/g++ 等）",
+      "network": "会调用外部模型 API（花钱）"
+    },
+    "warning": "exec / network 级别的工具不保证安全边界：被派活的模型仍能读凭据、联网、删文件。"
+  },
+  "orch_dispatch": {
+    "purpose": "问一个模型一句话，拿回文本。不读文件、不改文件、不执行命令。",
+    "side_effect": "network",
+    "minimal": {
+      "prompt": "用一句话解释什么是幂等"
+    },
+    "with_model": {
+      "model": "mfopenai:gpt-6.1-sol",
+      "prompt": "用一句话解释什么是幂等",
+      "system": "你是严苛的技术评审，只讲本质不举例子",
+      "maxTokens": 200
+    },
+    "omit_model_uses_slot": {
+      "prompt": "用一句话解释什么是幂等"
+    },
+    "returns": "纯文本（模型的回复）。模型名前缀没认出来时会追加一段 [提示]。"
+  },
+  "orch_review": {
+    "purpose": "A 写代码 → B 跑测试 → B 提意见 → A 改，循环 N 轮。需要你提供测试文件。",
+    "side_effect": [
+      "exec",
+      "network"
+    ],
+    "example": {
+      "task": "实现 add(a,b) 返回两数之和，支持负数和大整数",
+      "test": "test_add.py",
+      "impl": "add",
+      "rounds": 3,
+      "aModel": "mfopenai:gpt-6.1-sol",
+      "bModel": "mfclaude:claude-fable-5-1",
+      "lab": "D:/work/add-lab"
+    },
+    "returns": "每轮 B 的意见 + 终态、轮数、事件流路径。不直接返回最终源码 —— 源码在 lab 里。",
+    "_caveat": "test 是相对 lab 的路径；impl 是模块名（如 add，不是 add.py 的绝对路径）。\nlab 必须是已经放好 add.py + test_add.py 的目录。\nA/B 都会调用外部模型（花钱）。"
+  },
+  "orch_check": {
+    "purpose": "三步快检：测试语法 + 有断言 + 真的 import 了被测模块 + 空实现必须红。",
+    "side_effect": "exec",
+    "example": {
+      "test": "test_add.py",
+      "impl": "add",
+      "json": true,
+      "lab": "D:/work/add-lab"
+    },
+    "returns": "退出码 0 表示检查通过，1 表示不通过（这是正常结果）。"
+  },
+  "orch_pipeline": {
+    "purpose": "六步完整检查 + schema 校验。比 orch_check 严格，慢。",
+    "side_effect": "exec",
+    "example": {
+      "test": "test_add.py",
+      "impl": "add",
+      "json": true,
+      "lab": "D:/work/add-lab"
+    },
+    "returns": "结构化的 CheckReport（含 coverage / branch / discrimination 结果）。"
+  },
+  "orch_agent": {
+    "purpose": "给模型 4 个工具（read_file/write_file/list_dir/run_cmd），让它在工作目录里多轮干活。不管对不对。",
+    "side_effect": [
+      "exec",
+      "network"
+    ],
+    "example": {
+      "model": "mfopenai:gpt-6.1-sol",
+      "task": "在工作目录创建 fizzbuzz.py，实现标准 FizzBuzz。做完回复 done。",
+      "workdir": "D:/work/fizzbuzz",
+      "maxRounds": 10,
+      "maxSeconds": 180
+    },
+    "returns": "报告：停止原因（no_tool_calls / max_rounds / max_seconds / max_tokens / no_progress / llm_error）+ 轮数 + 用量",
+    "_caveat": "它不做验收 —— 模型说 done 就停，产物可不可用不知道。要验收请用 orch_deliver。"
+  },
+  "orch_many": {
+    "purpose": "给每个模型一份独立目录副本，并行跑 agent。用于「同一任务看谁做得更好」。",
+    "side_effect": [
+      "exec",
+      "network"
+    ],
+    "example": {
+      "task": "实现 quicksort，带单元测试",
+      "models": "mfopenai:gpt-6.1-sol,mfclaude:claude-fable-5-1",
+      "outRoot": "D:/work/compare-out",
+      "maxRounds": 20,
+      "maxSeconds": 600
+    },
+    "returns": "对比表（每个模型的停止原因/轮数/用时/token/花费/产物大小）+ 各自的目录。",
+    "_caveat": "它创建的是多个独立工作目录，不是「批量问答」。纯文本比较请用 orch_dispatch 调多次。"
+  },
+  "orch_models": {
+    "purpose": "模型注册表：看清单 / 查异常 / 跑探针 / 写评估。",
+    "side_effect": [
+      "local",
+      "network"
+    ],
+    "list": {
+      "action": "list"
+    },
+    "pending": {
+      "action": "pending"
+    },
+    "probe": {
+      "action": "probe",
+      "provider": "mfopenai",
+      "model": "gpt-6.1-sol"
+    },
+    "review": {
+      "action": "review",
+      "provider": "mfopenai",
+      "model": "gpt-6.1-sol",
+      "position": "expert",
+      "comment": "实干型。写代码稳、一次通过率高、token 省。缺点是响应慢（70-106 秒），官方赛排名偏低。",
+      "useFor": "干活：写代码、改代码、按规格实现",
+      "strengths": "写代码稳、token 省",
+      "weaknesses": "响应慢"
+    },
+    "returns": "list/pending 返回文本清单；probe 返回 5 个题的结果 + 位置判定；review 返回归档结果。",
+    "_note": "加模型时插件会自动跑探针 + 写评论，所以 pending 常态是空的。"
+  },
+  "orch_gate": {
+    "purpose": "评审员：起一个新会话（固定岗位提示词），检查一个产物对不对。不执行任何命令。",
+    "side_effect": [
+      "network"
+    ],
+    "example": {
+      "artifact": "D:/work/add.py",
+      "purpose": "实现 add(a,b) 返回两数之和，支持负数和大整数",
+      "model": "mfopenai:gpt-6.1-sol",
+      "timeoutSeconds": 180
+    },
+    "returns": "三态：pass（通过）/ fail（不通过，附具体理由）/ unsure（评审员判断不了）",
+    "_caveat": "它只看代码、不跑测试。要跑测试请用 orch_check / orch_pipeline。\npurpose 必填 —— 不说清「该干什么」就判不了对错。\n（注：说「不执行命令」是指模型没有命令工具；JS 会起 python 读产物，这是正常开销）"
+  },
+  "orch_route": {
+    "purpose": "按任务类型 + 难度推荐一个模型。只推荐，不执行。",
+    "side_effect": "none",
+    "easy": {
+      "task": "code_write",
+      "difficulty": "easy"
+    },
+    "hard": {
+      "task": "code_review",
+      "difficulty": "hard"
+    },
+    "returns": "{ recommended, reason, alternatives, confidence }",
+    "_note": "数据来自 model_capabilities.json 的 task_routing（2026-11-27 按「尽量用 DeepSeek」改过）。"
+  },
+  "orch_deliver": {
+    "purpose": "执行 + 跑你指定的验收命令 + 三态判定 + 失败换模型重试。这是唯一「会告诉你产物到底行不行」的工具。",
+    "side_effect": [
+      "exec",
+      "network"
+    ],
+    "minimal": {
+      "task": "在工作目录创建 calc.py，提供 add(a, b)，对整数返回精确的和；支持负数、零和大整数，不打印、不读输入。",
+      "model": "mfopenai:gpt-6.1-sol",
+      "workdir": "D:/work/calc-task",
+      "verify": "[\"python\",\"D:/checks/verify_calc.py\",\"D:/work/calc-task\"]"
+    },
+    "with_fallback": {
+      "task": "在工作目录创建 calc.py，提供 add(a, b)，对整数返回精确的和；支持负数、零和大整数，不打印、不读输入。",
+      "model": "mfopenai:gpt-6.1-sol",
+      "workdir": "D:/work/calc-task",
+      "deliverable": "calc.py",
+      "verify": "[\"python\",\"D:/checks/verify_calc.py\",\"D:/work/calc-task\"]",
+      "fallbackModel": "mfclaude:claude-opus-5-5",
+      "maxAttempts": 2,
+      "maxSeconds": 900
+    },
+    "verify_script_example": {
+      "_path": "D:/checks/verify_calc.py（必须在 workdir 外面！）",
+      "_content": "import importlib.util\nimport sys\nfrom pathlib import Path\nspec = importlib.util.spec_from_file_location('calc', Path(sys.argv[1]) / 'calc.py')\ncalc = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(calc)\nfor a, b in [(2,3), (-2,3), (0,0), (-7,-8), (10**30,1)]:\n    assert calc.add(a, b) == a + b, (a, b)\n"
+    },
+    "returns_three_states": {
+      "verified_pass": "验收命令退出码 0。证明「你指定的那条命令在产物上返回了 0」—— 不证明验收覆盖全了。",
+      "verified_fail": "验收命令跑完了，退出码非 0。附失败输出。配了 fallbackModel 会换模型重试一次。",
+      "unverified": "验收器本身跑不了（路径错/超时/被篡改/没配）。**不是通过也不是失败** —— 换成都没用，要修验收器。"
+    },
+    "_caveat": "verify 的值是「JSON argv 数组序列化成的字符串」，不是直接传数组。\n验收脚本必须放 workdir 外面（默认拒绝放里面，--allow-inrepo-verify 才放行）。"
+  },
+  "orch_vision": {
+    "_purpose": "看图 / 看视频。真的把像素送进视觉模型。",
+    "side_effect": [
+      "local",
+      "network"
+    ],
+    "image_only": {
+      "image": "D:/pics/screenshot.png",
+      "task": "这个界面里有哪些按钮？左边第一个是什么？"
+    },
+    "video_only": {
+      "video": "D:/clips/demo.mp4",
+      "task": "这段视频里发生了什么？按时间顺序说。",
+      "frames": 4
+    },
+    "with_model": {
+      "image": "D:/pics/chart.png",
+      "task": "这张图表里最高的柱子是多少？",
+      "model": "ollama:qwen3-vl:8b"
+    },
+    "_caveat": "视频是「抽帧后当多张图看」，不是真懂视频流 —— 帧之间的动作会漏。\n小字可能认不准，要精确读字用 OCR。\n默认走本地 ollama（免费、1-13 秒），要更准就传 model 或用面板换槽位。",
+    "returns": "一段文字描述（JSON 模式下含 content / thinking / seconds / frames）。"
+  }
+}

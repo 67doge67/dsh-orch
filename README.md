@@ -1,0 +1,552 @@
+# dsh-orch
+
+把活派给别的模型（GPT / Claude / DeepSeek 等），**并且能知道它到底做没做完**。
+
+DSH（DeepSeek Harness）插件。10 个工具 + 一个本地面板。
+
+## 它解决什么问题
+
+```
+你 → 派活给模型 → 模型说「做完了」
+                  ↓
+             真的做完了吗？
+```
+
+大多数编排工具只做到「派出去了」。这个多一层：**跑你指定的验收命令，用退出码判定**。
+
+三种结果，不含糊：
+
+| 结果 | 含义 | 该怎么办 |
+|---|---|---|
+| `verified_pass` | 验收命令退出码 0 | 可以交付（但验收漏测就会漏判） |
+| `verified_fail` | 验收跑完了，退出码非 0 | 看失败输出修；配了 fallback 会换模型重试一次 |
+| `unverified` | **验收器本身跑不了**（路径错/超时/被改/没配） | 不是通过也不是失败 —— 换模型没用，去修验收器 |
+
+---
+
+## 依赖（装之前必须有）
+
+| 依赖 | 说明 | 缺了会怎样 |
+|---|---|---|
+| **DSH 0.2.x** | 宿主 | 插件挂不上 |
+| **Node ≥ 20** | 跑测试和 package 检查 | `npm test` 失败 |
+| **Python 3.11+** | 所有后端脚本（CI 在 3.11 / 3.12 上验证） | 工具全部调不通 |
+| **`~/.dsh/tools/llm_chat.py`** | **DSH 自带的**，不是本插件的东西 | 所有要调模型的工具失败 |
+| **PyYAML** | `orch_models` / `orch_panel` 读写凭据和配置 | 加模型失败 |
+
+**`llm_chat.py` 是外部依赖** —— 它在你装 DSH 时就有了。本插件不打包它，也不碰你的 API key。
+
+**关于 Python 版本**：要求 3.11+，因为 CI 只在 3.11 / 3.12 上验证过。
+语法上 3.9 / 3.10 大概也能跑（代码只用到 `list[str]` 泛型注解这种 3.9 特性），
+但**没验证过的事我们不承诺**。`orch_setup.py` 在 3.9/3.10 上会提醒但你仍然可以继续。
+
+检查一下：
+
+```bash
+python -c "import yaml; print('PyYAML ok')"
+python ~/.dsh/tools/llm_chat.py --providers    # 列出可用的 provider
+```
+
+---
+
+## 安装
+
+**一条命令：**
+
+```bash
+cd <插件目录>
+python orch_setup.py --install
+```
+
+它做的事只有一件：在 DSH profile 的 `node_modules` 下建一个指向本插件的链接
+（Windows 用 junction，Linux/macOS 用软链）。**不碰凭据、不改配置、不动任何已有文件。**
+
+### 先看看会怎么装（默认只检查不改动）
+
+```bash
+python orch_setup.py
+```
+
+输出长这样：
+
+```
+══════════════════════════════════════════════════════════════════
+ dsh-orch 环境检测
+══════════════════════════════════════════════════════════════════
+  插件目录: /path/to/dsh-orch
+
+─ 1. 运行环境 ────────────────────────────────────────────────
+  [OK]   Python 3.13.0
+  [OK]   PyYAML 可用
+  [OK]   python/ 目录完整  22 个脚本
+
+─ 2. DSH ────────────────────────────────────────────────────
+  [OK]   DSH 目录  ~/.dsh
+  [OK]   llm_chat.py 在  ~/.dsh/tools/llm_chat.py
+  [OK]   发现 1 个 profile  default
+
+─ 3. 安装状态 ────────────────────────────────────────────────
+  [!!]   还没装
+         → 跑：python orch_setup.py --install
+
+─ 4. 配置 ────────────────────────────────────────────────────
+  [!!]   配置文件还没生成
+         → 第一次调用 orch 工具时会自动生成
+```
+
+**它会告诉你是谁的问题、怎么修**，不用你猜。
+
+### 装完
+
+重启 DSH，然后问它：
+
+> 列出你能用的 orch 工具
+
+应该看到 11 个（dispatch / review / check / pipeline / agent /
+many / models / gate / route / deliver / vision）。
+
+### 卸载
+
+```bash
+python orch_setup.py --uninstall
+```
+
+只删它建的那个链接，配置文件（`~/.dsh/orch-config.json`）保留着。
+
+### 装到别的 profile
+
+```bash
+python orch_setup.py --install --profile web
+```
+
+### 为什么不是「改 profile 的 yml」
+
+DSH 会扫描 `node_modules` 里带 `dsh.bundle.patch` 的包，自动加载它的 patch。
+所以**不需要**手动往 `cordis.patch.yml` 加行 —— 加了反而可能重复。
+
+### 手动装（脚本跑不了时）
+
+```powershell
+# Windows
+$nm = "$env:USERPROFILE\.dsh\profiles\desktop\node_modules"
+New-Item -ItemType Directory -Force -Path $nm | Out-Null
+cmd /c mklink /J "$nm\dsh-orch" "<插件目录绝对路径>"
+```
+
+```bash
+# Linux / macOS
+mkdir -p ~/.dsh/profiles/desktop/node_modules
+ln -s /path/to/dsh-orch ~/.dsh/profiles/desktop/node_modules/dsh-orch
+```
+
+## 配置
+
+配置文件在 `~/.dsh/orch-config.json`。**第一次运行时会自动生成一份**，可以直接改。
+
+### 槽位：自由定义、可替换、可交换
+
+**槽位不是固定六个。名字随便起，值可以是模型，也可以引用另一个槽位。**
+
+```json
+{
+  "slots": {
+    "executor":  { "model": "deepseek:deepseek-chat" },
+    "gatekeeper": { "model": "gpt-6.1-sol", "fallback": "claude-opus-5-5" },
+
+    "reviewer":  { "model": "@gatekeeper" },        // 引用：借用评审员那个人
+    "coder":     { "model": "claude-fable-5-1" },   // 全新槽位，随便起名
+    "backup":    { "model": "@@none" }              // 明确空位（不是没配，是不想用）
+  }
+}
+```
+
+**三种值：**
+
+| 写法 | 含义 | 用在哪 |
+|---|---|---|
+| `"provider:model"` | 直接指定模型 | 最常用 |
+| `"@other_slot"` | 用另一个槽位的人 | **交换/兼任**：让 executor 借用 gatekeeper |
+| `"@@none"` | 明确空位 | 临时停用一个岗位 |
+
+**防循环**：`@a → @b → @a` 会被拦住并报错：
+```
+循环引用：gatekeeper → executor → gatekeeper
+```
+
+**加一个新槽位，面板立刻能看到**：
+```bash
+python -c "import sys; sys.path.insert(0,'<插件>/python');   import orch_config as cfg;   cfg.set_slot('coder', model='claude-fable-5-1', label='专门写代码的')"
+```
+面板「岗位」页会显示 `coder  claude-fable-5-1`。
+
+**看全部槽位**（含 `@` 解析后的真实模型）：
+```bash
+python python/orch_slots.py
+```
+
+```
+gatekeeper     gpt-6.1-sol
+triage         deepseek:deepseek-chat
+executor       deepseek:deepseek-chat
+vision         ollama:qwen3-vl:8b
+video          ollama:qwen3-vl:8b
+coder          claude-fable-5-1
+reviewer       @gatekeeper  →  实际用 gpt-6.1-sol
+```
+
+**代码里怎么用**：
+```python
+import orch_config as cfg
+cfg.slot('executor')        # 解析后的人（自动跟 @引用）
+cfg.slots()                 # 全部槽位（含 resolved）
+cfg.slot_names()            # 名字列表
+cfg.set_slot(name, model=...)   # 改（新槽位也行）
+cfg.remove_slot(name)
+```
+
+**`orch_slots.py` 现在是兼容层** —— 所有函数都转发给 `orch_config`，
+所以老脚本（`orch_slots.get_model('gatekeeper')`）还能跑，但数据只有一份。
+
+### 槽位（换人不用改代码）
+
+```json
+{
+  "slots": {
+    "gatekeeper": { "model": "gpt-6.1-sol", "fallback": "claude-opus-5-5" },
+    "triage":     { "model": "deepseek:deepseek-chat" },
+    "executor":   { "model": "deepseek:deepseek-chat" },
+    "scout":      { "model": "deepseek:deepseek-chat" }
+  }
+}
+```
+
+| 槽位 | 谁坐这 | 什么时候用 |
+|---|---|---|
+| `executor` | 默认干活的人 | `orch_dispatch` / `orch_deliver` 没指定 model 时 |
+| `gatekeeper` | 评审员 | `orch_gate` 检查产物的那个人 |
+| `triage` | 分诊 | 先判断「值不值得占用专家一次」 |
+| `scout` | 侦察兵 | 查资料、摸底 |
+
+**用模型的原则（省钱的默认值）：**
+```
+简单/日常 → deepseek（便宜、快、国内直连）
+普通外部 → fable / sol
+真难题   → astra / opus
+```
+
+### 路径（能自动探测，通常不用改）
+
+```json
+{
+  "paths": {
+    "orchestrator": null,          // null = 自动用包里的 python/
+    "python": null,                // null = 用正在跑的那个解释器
+    "gatekeeper_prompt": "GATEKEEPER-PROMPT.md"
+  }
+}
+```
+
+**解析顺序**：环境变量 → 配置文件 → 包内 `python/` → 旁边 `orchestrator/` → 报清晰错误。
+
+也可以直接用环境变量覆盖：`DSH_ORCH_DIR` / `DSH_ORCH_PYTHON`。
+
+---
+
+## 一次成功交付（照着抄）
+
+### ① 先写一个验收脚本，放在工作目录**外面**
+
+```python
+# D:/checks/verify_calc.py
+import importlib.util
+import sys
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location('calc', Path(sys.argv[1]) / 'calc.py')
+calc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(calc)
+
+for a, b in [(2, 3), (-2, 3), (0, 0), (-7, -8), (10**30, 1)]:
+    assert calc.add(a, b) == a + b, (a, b)
+```
+
+**为什么放外面**：验收器默认必须在工作目录外。放里面会被拒绝（防止模型改验收器糊弄过去）。
+
+### ② 派活
+
+```json
+{
+  "task": "在工作目录创建 calc.py，提供 add(a, b)，对整数返回精确的和；支持负数、零和大整数，不打印、不读输入。",
+  "model": "mfopenai:gpt-6.1-sol",
+  "workdir": "D:/work/calc-task",
+  "verify": "[\"python\",\"D:/checks/verify_calc.py\",\"D:/work/calc-task\"]"
+}
+```
+
+**注意 `verify` 的值是「JSON 数组序列化成的字符串」**，不是直接传数组。
+
+**不想跟 shell 的引号打架？** 写到文件再传：
+
+```bash
+python python/orch_deliver.py \
+  --task-file task.md \
+  --workdir D:/work/calc-task \
+  --model mfopenai:gpt-6.1-sol \
+  --verify-file verify.json
+```
+
+### ③ 读结果
+
+```
+最终：✓ verified_pass
+用时 88s   token in=12400 out=890
+模型改了这些文件：+ calc.py
+```
+
+---
+
+## 10 个工具速查
+
+**按你要做的事选**（完整的可复制样例在 `examples/tool-calls.json`）：
+
+```
+要一句话的判断/建议/挑错，不碰文件      → orch_dispatch
+让它在目录里把活干完，不验证对不对      → orch_agent
+让它干完，并且告诉我到底行不行          → orch_deliver   ★ 默认推荐
+写代码 + 跑测试 + 另一模型审 + 迭代修    → orch_review
+只让模型读代码说对不对，不跑测试        → orch_gate
+同一任务给多个模型，比谁做得好          → orch_many
+只想知道这活该派给谁                    → orch_route
+管模型清单 / 跑探针 / 写评估            → orch_models
+检查「这份实现配这份测试」合不合格        → orch_check（快）/ orch_pipeline（全）
+看图 / 看视频（真的把像素送进去）        → orch_vision
+```
+
+**最容易搞混的两个：**
+- `orch_agent` 会读写执行，但**不管对不对**（模型说 done 就停）
+- `orch_deliver` 会跑你给的验收命令并给三态结论 —— **要「到底行不行」的答案就用它**
+
+---
+
+## 看图 / 看视频
+
+`orch_vision` 是**真的把像素送进模型**，不是把路径当文字发过去。
+
+### 用本地模型（免费、快）
+
+本机装了 Ollama 的话，默认就走它：
+
+```bash
+python python/orch_vision.py --image D:/pics/shot.png --task "这个界面里有哪些按钮"
+python python/orch_vision.py --video D:/clips/demo.mp4 --task "这段发生了什么"
+```
+
+实测（qwen3-vl:8b）：
+```
+看图（200x120 红底白字 42）      1.0 秒，答对
+看视频（5.1 秒 Minecraft，4 帧） 12.7 秒，认出苦力怕
+```
+
+### 没有本地模型也能用（自动降级）
+
+**这套东西不假设「你的机器和我的一样」。**
+
+本机有 Ollama + 显卡，所以默认走本地。**换到没有本地模型的机器上，它会自动降级到云端**，
+不会报错说「找不到模型」：
+
+```
+有 ollama + 视觉模型  → 用本地（免费、1 秒）
+有 ollama 但没视觉模型 → 本机换一个视觉模型，或者降级云端
+没有 ollama          → 自动降级：fable → opus → astra → gemini（按便宜到贵试）
+一个都没有           → 报清楚错误，告诉你三种解法
+```
+
+**输出里会说明为什么用这个模型**：
+```
+模型: ollama:qwen3-vl:8b（槽位配置（本机 ollama 有 qwen3-vl:8b））
+模型: claude-fable-5-1（本地不可用，云端兜底）
+```
+
+### 本地结果标记「仅供参考」
+
+**本地视觉模型（8B 那种）会认错。所以它的输出后面自动加警告：**
+
+```
+背景颜色是红色，数字是42。
+
+⚠ 仅供参考：上面这段描述来自本地视觉模型（qwen3-vl:8b，ollama），
+  它体积小、可能认错 —— 数字、文字、颜色、数量都可能看偏。
+  如果你要基于它做判断（尤其是改代码、下结论），请自己再核对：
+  用 run_cmd 跑脚本验证，或者直接问人类。
+  不要把它当成「我亲眼看到的」。
+```
+
+**为什么写这么长**：读它的是另一个模型。只说「仅供参考」四个字，它会当免责声明跳过。
+
+**云端模型的结果**只加一句「相对可靠，但仍是转述」。
+
+**JSON 里两个字段分开**：
+```
+raw_text   原始描述（不带警告，程序判断用）
+text       带警告的版本（给人/模型读）
+caveat     local_visual_approx / cloud_transcript / empty
+```
+
+### 用云端模型（更准、要钱）
+
+```bash
+# 显式指定
+python python/orch_vision.py --image a.png --task "..." --model gemini:gemini-3-flash
+
+# 或者一次性换槽位（以后都走它）
+# 面板「岗位」页 → vision → 改成你要的模型
+```
+
+### 外包工也能看图（重要）
+
+`orch_agent` 给模型的工具里有 **`see_image`** —— 外包工干活时自己看图，
+不用你在旁边描述。
+
+**实测**（deepseek 本身没有视觉能力）：
+
+```
+给它的任务：工作目录里有 target.png，用 see_image 看清它，
+          告诉我背景什么颜色、数字是多少
+
+R1  → 调 see_image(target.png)
+    → [图 target.png，用 qwen3-vl:8b 看的，1.4 秒] 背景颜色是红色，中间的数字是42。
+R2  → ① 背景是红色 ② 中间的数字是 42
+    （说明：这是视觉模型读出的结果，我未改动任何文件。）
+
+结束: 2 轮, 3.2 秒
+```
+
+**三个值得注意的地方：**
+```
+① 它自己不能看图，但工具替它看了 —— 这是「工具是中介」的设计
+② 它诚实说了「这是转述」—— 没有假装自己看到
+③ 本地跑的，1.4 秒，免费
+```
+
+**什么时候有用**：
+```
+· 让它修前端 bug，它能看截图对比改前改后
+· 让它改图表，它能看当前长什么样
+· 让它调 UI，它能读界面上的文字
+```
+
+**限制**：它看到的是「视觉模型写的描述」，不是像素。
+所以描述不准时它也会跟着错 —— 关键判断要自己核对。
+
+### 它做不到什么
+
+```
+✗ 不是 OCR       小字可能认不准（要精确读字用专门的 OCR）
+✗ 不是视频理解   视频是「抽帧当多张图看」，帧之间的动作会漏
+✓ 但它不会骗你   抽了几帧、用哪个模型，输出里都写着
+```
+
+### 视频抽帧的参数
+
+```
+--frames 4      默认 4 帧，每帧 800px
+                超过 8 帧请求体可能过大（ollama 会返回 400）
+                长视频建议先想清「你要看哪一段」，而不是无脑加帧
+```
+
+**为什么单独设槽位，不塞进 executor：**
+```
+· 能不能看图是硬条件（不能看的模型直接报错），不是「不太行」
+· 计价完全不同：一张图几百到几千 token，视频抽帧再乘
+· 想省钱 → 槽位坐本地模型；要准确 → 换成 gemini / fable
+```
+
+---
+
+## 本地面板
+
+```bash
+python python/orch_panel.py          # 起在 8765，自动开浏览器
+python python/orch_panel.py --port 9000
+```
+
+四个页签：
+```
+状态   谁在跑什么、刚才完成了什么、对话模式开关
+模型   模型清单（含用途/评论）、添加模型（自动探针+评估+归档）
+岗位   槽位换人（改配置，不用改代码）
+用量   按模型/按小时的 token 和估算花费、IO 比异常标黄
+```
+
+**面板安全**：
+- 只绑 `127.0.0.1`
+- 所有 `/api/` 要 `X-Orch-Token`（token 在 `~/.dsh/orch-panel-token`，页面会自动带）
+- 外来 Origin 的 POST 直接 403
+- CORS 只回显本机来源（不写死端口，DSH 端口变了也能用）
+
+---
+
+## 常见问题
+
+| 现象 | 原因 | 怎么修 |
+|---|---|---|
+| `找不到插件自带的 python/ 目录` | 装的不完整 | 确认包里有 `python/`；或设 `DSH_ORCH_DIR` |
+| `找不到 Python：...` | 路径不对 | 设 `DSH_ORCH_PYTHON`，或在 config 里写 `paths.python` |
+| `没有 X 的 key` | DSH 凭据库没这个 provider | 看 `~/.dsh/.credentials.yaml` 的 `refs`，或用面板加模型 |
+| `unverified` | 验收器跑不了 | 检查验收器路径/依赖/超时。**这不是产物的问题** |
+| `任务工作目录不能是看起来的真项目` | 默认拒真项目 | 用独立任务目录；确实要跑真项目加 `--force-real-repo` |
+| `验收脚本不能放在 workdir 里` | 防模型改验收器 | 把验收器移到外面；确实要放里面加 `--allow-inrepo-verify` |
+| `ERR 输入太大` | 单次超过 200 万 token | 只发改动的那一段，或用摘要。确实要全量设 `LLM_ALLOW_BIG_INPUT=1` |
+
+---
+
+## 限制（重要，别当安全边界用）
+
+```
+这不是沙箱。被派活的模型仍然能：
+  · 读 ~/.dsh/.credentials.yaml 里的 API key
+  · 访问网络
+  · 删除工作目录外的文件
+
+本机同权限下挡不住这些 —— 三次尝试改通道都失败了
+（审计换路径、改 stdout、换 JSON+磁盘副本），
+每次都被指出只是把伪造入口挪了个位置。
+
+它的定位：
+  ✓ 防模型失误、偷懒、把没做完的说成做完了
+  ✓ 防改验收器糊弄过去（验收器必须在 workdir 外 + 三次哈希校验）
+  ✓ 命令参数化（没 shell 元字符就用 argv，防拼接注入）
+  ✗ 不防蓄意对抗
+
+要真隔离：换一个用户 / 换一台机器 / 用 OS 级沙箱。
+```
+
+**关于「命令参数化」的诚实说明**：它在 Windows 上价值有限 ——
+带绝对路径的命令（`python D:\work\x.py`）因为含 `\` 会退回 `shell=True`；
+而且模型能写 `.py` 文件、`python` 在白名单里，`python evil.py` 不含元字符照样能跑。
+它防的是「命令字符串被第三方拼接」，可命令本来就是模型自己给的。
+
+---
+
+## 开发
+
+```bash
+node --test tests/contract.test.mjs tests/examples.test.mjs   # 15 个测试
+node scripts/verify-package.mjs                                # 发布包检查
+python -m compileall -q python                                 # Python 语法
+```
+
+**测试会抓什么**（每个都验证过「故意改坏会变红」）：
+```
+工具数量变了 / 名称集合变了
+required 标记变了 / enum 少了值
+样例里的参数名不在 schema 里
+样例的某个调用块缺必填参数
+参数值类型和 schema 不一致
+default 里写死了模型名
+样例里出现真实 API key 或私有路径
+```
+
+## License
+
+MIT
