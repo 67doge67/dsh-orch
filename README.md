@@ -85,6 +85,86 @@ python ~/.dsh/tools/llm_chat.py --providers    # 列出可用的 provider
 
 ---
 
+### 如果 `llm_chat.py` 不存在：这里有一份可复制的骨架
+
+Round 7 的评估（让模型假扮第一个用户）说了句很实在的话：
+
+> **「`llm_chat.py` 要么打包，要么给个一键生成的脚本（现在要用户自己实现，这是最大的劝退点）」**
+
+`orch_setup.py --install` 会检查它在不在。不在的话，你可以用下面这份骨架自己造一个
+（30 行，只依赖标准库 + PyYAML，**不打包进插件是因为它要读你的 key**）：
+
+```python
+# ~/.dsh/tools/llm_chat.py
+# 最小实现：读 ~/.dsh/.credentials.yaml 的 key，发一次 chat/completions，打印回复。
+# 只支持 OpenAI 兼容接口（deepseek / glm / qwen / kimi / doubao / openai 都走这个形状）。
+import argparse, json, os, sys, urllib.request
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--provider', required=True)   # deepseek / glm / qwen / ...
+    ap.add_argument('--model', required=True)
+    ap.add_argument('--ask', required=True)
+    ap.add_argument('--system', default='')
+    ap.add_argument('--max-tokens', type=int, default=2000)
+    ap.add_argument('--base', default='')          # 覆盖默认 base_url
+    a = ap.parse_args()
+
+    # 各家的 base_url（按需补）
+    BASES = {
+        'deepseek': 'https://api.deepseek.com/v1',
+        'glm': 'https://open.bigmodel.cn/api/paas/v4',
+        'qwen': 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        'kimi': 'https://api.moonshot.cn/v1',
+        'doubao': 'https://ark.cn-beijing.volces.com/api/v3',
+    }
+    base = a.base or BASES.get(a.provider)
+    if not base:
+        sys.exit('不认识的 provider: %s（用 --base 指定）' % a.provider)
+
+    # 读 key：优先环境变量，其次 ~/.dsh/.credentials.yaml 的 refs
+    key = os.environ.get(a.provider.upper() + '_API_KEY')
+    if not key:
+        import yaml
+        cred = os.path.join(os.path.expanduser('~'), '.dsh', '.credentials.yaml')
+        refs = (yaml.safe_load(open(cred, encoding='utf-8')) or {}).get('refs') or {}
+        key = refs.get(a.provider.upper() + '_API_KEY')
+        if isinstance(key, dict):          # 有些 refs 值是 {value: ...}
+            key = key.get('value') or key.get('secret')
+    if not key:
+        sys.exit('没有 %s_API_KEY（环境变量或 ~/.dsh/.credentials.yaml 的 refs）'
+                 % a.provider.upper())
+
+    msgs = ([{'role': 'system', 'content': a.system}] if a.system else []) + [
+        {'role': 'user', 'content': a.ask}]
+    body = json.dumps({'model': a.model, 'messages': msgs,
+                       'max_tokens': a.max_tokens}).encode()
+    req = urllib.request.Request(
+        base.rstrip('/') + '/chat/completions', data=body,
+        headers={'Content-Type': 'application/json',
+                 'Authorization': 'Bearer ' + key})
+    try:
+        with urllib.request.urlopen(req, timeout=600) as r:
+            d = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        sys.exit('HTTP %d: %s' % (e.code, e.read().decode('utf-8', 'replace')[:500]))
+    print(d['choices'][0]['message']['content'])
+
+if __name__ == '__main__':
+    main()
+```
+
+**造好之后验一下：**
+
+```bash
+python ~/.dsh/tools/llm_chat.py --provider deepseek --model deepseek-chat --ask "说一句话"
+```
+
+**能打印出一句话，就说明插件能用了。**
+
+---
+
+
 ## 安装
 
 **一条命令：**
@@ -503,6 +583,42 @@ warnings 是 [{code, msg}] 结构，可以直接用 code 分支。
 
 本机同权限下做不到。换路径、加哈希、换通道都不解决。
 
+
+---
+
+## 先用这 3 个（别一次看 11 个）
+
+**11 个工具不是并列的。** 按「你会不会天天用」排：
+
+### 开箱即用（90% 的活都在这）
+
+| 工具 | 干什么 | 什么时候用 |
+|---|---|---|
+| **`orch_deliver`** | 派活 + **用你自己的验收命令判定它到底做完没有** | 有可自动化验收的活（写代码 + 跑测试、生成文件 + 校验格式） |
+| **`orch_agent`** | 派活 + 让它自己在目录里多轮干活，**不验证** | 没有验收命令，但需要它读写多个文件 |
+| **`orch_vision`** | 看图 / 看视频 | 你只有一张图，想问它图里是什么 |
+
+**这三个覆盖了绝大多数场景。** 如果你只装一次、只用一天，用这三个就够。
+
+### 需要时再打开（已经在做多模型编排的人才用得上）
+
+| 工具 | 干什么 | 什么时候才需要 |
+|---|---|---|
+| `orch_dispatch` | 纯问答，不碰文件 | 你连 agent 都不需要，只想要一句话判断 |
+| `orch_review` | 写代码 → 跑测试 → 另一模型审 → 迭代修 | 你有测试，想让两个模型互相挑错 |
+| `orch_gate` | 评审员（另起会话判断产物对不对） | 你信不过自己看的判断，愿意多花一次调用 |
+| `orch_many` | 同一任务给多个模型，比谁做得好 | 你要选型 / 要对比 |
+| `orch_pipeline` | 检查「这份实现配这份测试」合不合格 | 你在做代码质量门禁 |
+| `orch_check` | 同上，但快 | 同上，只要快 |
+| `orch_route` | 只推荐「这活该派给谁」，不执行 | 你在纠结选哪个模型 |
+| `orch_models` | 管模型注册表 / 跑探针 / 写评估 | 你要维护一堆模型 |
+
+### 为什么这么分（诚实说）
+
+**这 11 个工具不是给同一个人的。** 如果你是「想让 AI 帮忙干点活」的普通开发者，
+前 3 个就够；后面 8 个是给「已经在做多模型编排、活多到需要流水线」的人准备的。
+
+**并列摆 11 个让你挑，是我的问题** —— 已经改了。
 
 ---
 
