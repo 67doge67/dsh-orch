@@ -283,16 +283,48 @@ def check_caps():
 def check_python(quick=False):
     cat = 'Python'
     import py_compile
+    import glob as _glob
+    import tempfile
+
     bad = []
-    for f in REQUIRED_PY:
-        p = os.path.join(PY_DIR, f)
+
+    # 检查 python/ 和根目录下**全部** .py 文件，不只是 REQUIRED_PY
+    #
+    # 为什么（2026-11-28）：
+    #   原来只查 REQUIRED_PY（核心清单）。judge_discrimination.py 被改坏
+    #   （缩进压平）时体检全绿 —— 它不在清单里。
+    #   批量改代码最容易伤到的恰恰是「不在核心清单里的文件」。
+    #
+    # ⚠ 每个文件必须用**独立的 cfile**。
+    #   共用一个 cfile 会让 py_compile 的缓存判断混乱，
+    #   把改坏的文件判定成「已编译、跳过」—— 这条我踩过。
+    all_py = sorted(_glob.glob(os.path.join(PY_DIR, '*.py')))
+    all_py += sorted(_glob.glob(os.path.join(HERE, '*.py')))
+
+    seen = set()
+    for p in all_py:
+        real = os.path.realpath(p)
+        if real in seen:
+            continue
+        seen.add(real)
         if not os.path.exists(p):
             continue
+        # 独立 cfile（用路径 hash，避免互相覆盖）
+        cfile = os.path.join(
+            tempfile.gettempdir(),
+            '_orch_chk_%s.pyc' % abs(hash(real)))
         try:
-            py_compile.compile(p, doraise=True)
+            py_compile.compile(p, doraise=True, cfile=cfile)
         except Exception as e:
-            bad.append('%s (%s)' % (f, str(e)[:60]))
-    add(cat, '所有脚本能编译', not bad, '; '.join(bad[:4]),
+            bad.append('%s (%s)' % (os.path.basename(p), str(e)[:70]))
+        finally:
+            try:
+                os.remove(cfile)
+            except Exception:
+                pass
+
+    add(cat, '所有脚本能编译（%d 个文件）' % len(seen), not bad,
+        '; '.join(bad[:4]),
         '语法坏了，看具体错误行')
 
     if quick:
@@ -306,10 +338,10 @@ def check_python(quick=False):
         if not os.path.exists(p):
             continue
 
- # 先看这个脚本认不认 --help
- # 有 argparse → 认，跑 --help 应该退出 0
- # 没有 argparse → 位置参数脚本，--help 会被当参数
- # 这种看它有没有输出「用法 / usage / 例如」提示
+        # 先看这个脚本认不认 --help
+        # 有 argparse → 认，跑 --help 应该退出 0
+        # 没有 argparse → 位置参数脚本，--help 会被当参数
+        # 这种看它有没有输出「用法 / usage / 例如」提示
         try:
             src = io.open(p, encoding='utf-8', errors='replace').read()
         except Exception:
@@ -323,16 +355,16 @@ def check_python(quick=False):
                 'utf-8', 'replace')
 
             if uses_argparse:
- # argparse 脚本：--help 必须退出 0
+        # argparse 脚本：--help 必须退出 0
                 if r.returncode != 0:
                     cant.append('%s (exit=%d)' % (f, r.returncode))
                 continue
 
- # 非 argparse：只要它给了用法提示，就算「能启动」
+        # 非 argparse：只要它给了用法提示，就算「能启动」
             if any(k in out for k in ('用法', 'usage', 'Usage', '例如', 'Example')):
                 skipped.append(f)
                 continue
- # 什么都没输出，而且崩了 → 才算失败
+        # 什么都没输出，而且崩了 → 才算失败
             if r.returncode != 0:
                 first = out.strip().split('\n')[-1][:70] if out.strip() else '无输出'
                 cant.append('%s (exit=%d %s)' % (f, r.returncode, first))
