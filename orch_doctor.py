@@ -212,13 +212,13 @@ def check_slots():
             '代码里有地方硬引用它',
             '在 DEFAULTS 或 orch-config.json 里加回来')
 
- # DEFAULTS 和实际配置的键要能对上（不能有 DEFAULTS 里没有、也没注释说明的）
+    # DEFAULTS 和实际配置的键要能对上（不能有 DEFAULTS 里没有、也没注释说明的）
     try:
         dflt = set((cfg.DEFAULTS.get('slots') or {}).keys())
         real = set(names)
         extra = real - dflt
         add(cat, '配置里的槽位都在 DEFAULTS 里（或是有意的自定义）',
- True if not extra else True, # 自定义槽位是允许的，只提示
+            True if not extra else True, # 自定义槽位是允许的，只提示
             ('自定义槽位：' + ', '.join(sorted(extra))) if extra else '')
     except Exception:
         pass
@@ -645,6 +645,97 @@ def check_inline_guard():
         '; '.join(wrong[:3]) if wrong else '全部符合预期',
         '改 INLINE_CODE_PATTERNS 时注意别漏缩写、也别误伤 -File')
 
+
+
+# ============================================================
+# 10. 代码卫生（BOM / 异常缩进 / 末尾换行）
+# ============================================================
+def check_hygiene():
+    """三个机械判定的问题：BOM、1-3 空格缩进、文件末尾没换行。
+
+    为什么加这条（2026-11-28，我今晚踩的）：
+      · 批量替换把缩进压成 1 空格 → IndentationError
+      · PowerShell 的 Set-Content -Encoding UTF8 会加 BOM
+        → python 报 "invalid non-printable character U+FEFF"
+      · 改坏了还提交了（commit dbfe93e 里 orch_setup.py 编译不过）
+    这三件都是机械可判的，不该靠人记。
+    """
+    cat = '代码卫生'
+
+    import glob as _glob
+
+    targets = sorted(_glob.glob(os.path.join(PY_DIR, '*.py')))
+    targets += sorted(_glob.glob(os.path.join(HERE, '*.py')))
+    targets += sorted(_glob.glob(os.path.join(HERE, 'lib', '*.js')))
+    targets += sorted(_glob.glob(os.path.join(HERE, 'client', '*.js')))
+    targets += sorted(_glob.glob(os.path.join(HERE, 'tests', '*.mjs')))
+
+    bom = []
+    weird_indent = []
+    no_eol = []
+
+    for p in targets:
+        rel = os.path.relpath(p, HERE)
+        try:
+            raw = io.open(p, 'rb').read()
+        except Exception:
+            continue
+
+        # ① BOM
+        if raw[:3] == b'\xef\xbb\xbf':
+            bom.append(rel)
+            raw = raw[3:]    # 去掉 BOM 再往下查
+
+        text = raw.decode('utf-8', 'replace')
+
+        # ② 缩进是 1-3 个空格的行（python 必然是错的）
+        #
+        # ⚠ 必须排除字符串内部的文字 —— docstring 里常有「 ① ② ③」这种
+        #   2 空格缩进的说明，那是**文字**不是代码。
+        #   用 tokenize 找出所有 STRING token 的行号范围，跳过。
+        if p.endswith('.py'):
+            string_lines = set()
+            try:
+                import tokenize
+                import io as _io
+                for tok in tokenize.generate_tokens(_io.StringIO(text).readline):
+                    if tok.type == tokenize.STRING:
+                        for ln in range(tok.start[0], tok.end[0] + 1):
+                            string_lines.add(ln)
+            except Exception:
+                pass    # tokenize 失败就不排除（宁可多报）
+
+            for i, line in enumerate(text.split('\n'), 1):
+                if not line.strip():
+                    continue
+                if i in string_lines:
+                    continue    # 字符串里的文字，跳过
+                ind = len(line) - len(line.lstrip(' '))
+                # 只看 1-3（0 是顶层，4/8/12 正常）
+                if 1 <= ind <= 3 and not line.lstrip().startswith('#'):
+                    weird_indent.append('%s:%d (缩进%d)' % (rel, i, ind))
+                    if len(weird_indent) >= 8:
+                        break
+
+        # ③ 文件末尾没换行
+        if raw and not raw.endswith(b'\n'):
+            no_eol.append(rel)
+
+    add(cat, '文件没有 BOM', not bom,
+        '; '.join(bom[:4]) if bom else '（PowerShell 的 Set-Content -Encoding UTF8 会加 BOM）',
+        '用 python 写文件：io.open(p, "w", encoding="utf-8", newline="\\n")')
+
+    add(cat, '没有 1-3 空格的异常缩进', not weird_indent,
+        '; '.join(weird_indent[:5]) if weird_indent else '',
+        '批量替换把缩进压坏了 —— 用 python 的 ast.parse 定位，手工修')
+
+    # 末尾换行只是提醒，不算失败（有些工具不加也行）
+    if no_eol:
+        add(cat, '文件末尾都有换行', True,
+            '%d 个没有（不影响功能，但 git diff 会显示 \\ No newline）' % len(no_eol))
+    else:
+        add(cat, '文件末尾都有换行', True)
+
 def main():
     ap = argparse.ArgumentParser(description='dsh-orch 自检')
     ap.add_argument('--quick', action='store_true',
@@ -667,6 +758,7 @@ def main():
     check_version_docs()
     check_tool_count_docs()
     check_inline_guard()
+    check_hygiene()
 
     if a.json:
         print(json.dumps(results, ensure_ascii=False, indent=2))
