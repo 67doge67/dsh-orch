@@ -6,16 +6,16 @@
 // （orch_panel.py 起的 http://127.0.0.1:8765/）。
 //
 // 为什么这么做（而不是完整重写一个 React 面板）：
-//   面板的数据来自 ~/.dsh/orch-status.json，那个文件是 Python 侧写的。
-//   浏览器直接读不到本地文件，所以要有个 HTTP 服务转发 ——
-//   orch_panel.py 就是这个服务，它已经在跑了。
-//   客户端只负责「按钮 + 抽屉 + iframe」，不碰数据，坏不了主流程。
+// 面板的数据来自 ~/.dsh/orch-status.json，那个文件是 Python 侧写的。
+// 浏览器直接读不到本地文件，所以要有个 HTTP 服务转发 ——
+// orch_panel.py 就是这个服务，它已经在跑了。
+// 客户端只负责「按钮 + 抽屉 + iframe」，不碰数据，坏不了主流程。
 //
 // 参考了 dsh-memento 的做法：
-//   · window.__ModuleLoader__.load({ id, factory })
-//   · factory(require) 里 require('react') 取宿主内置 react
-//   · FAB 不走 slot，自己 document.createElement 挂到 body
-//   · 位置存 localStorage，可拖动（阈值 4px 区分拖动和点击）
+// · window.__ModuleLoader__.load({ id, factory })
+// · factory(require) 里 require('react') 取宿主内置 react
+// · FAB 不走 slot，自己 document.createElement 挂到 body
+// · 位置存 localStorage，可拖动（阈值 4px 区分拖动和点击）
 
 ;(function () {
   'use strict'
@@ -24,11 +24,11 @@
   window.__ModuleLoader__.load({
     id: 'dsh-orch',
     factory: function (require) {
-      // 宿主内置 react（不强制用，FAB 是纯 DOM）
+ // 宿主内置 react（不强制用，FAB 是纯 DOM）
       let react = null
       try { react = require('react') } catch (e) { /* 没有也能跑 */ }
 
-      // 面板地址（2026-11-28 改）：
+ // 面板地址（2026-11-28 改）：
 //
 // 原来写死 8765，但 orch_panel.py 在端口被占时会自动 +1，
 // 于是前端显示「服务好像没起来」，其实它在 8766 跑着。
@@ -64,9 +64,9 @@ async function discoverPanelUrl() {
       let drawer = null
       let drawerOpen = false
 
-      // ── 样式 ──────────────────────────────────────────────────
+ // ── 样式 ──────────────────────────────────────────────────
       const CSS = `
-        #${FAB_ID} {
+ #${FAB_ID} {
           position: fixed;
           right: 16px;
           bottom: 108px;              /* Memory 在 56px，这个放它上面 */
@@ -86,23 +86,23 @@ async function discoverPanelUrl() {
           gap: 6px;
           transition: border-color .15s, color .15s;
         }
-        #${FAB_ID}:hover { border-color: #7c5cff; color: #c4b5fd; }
-        #${FAB_ID} .dot {
+ #${FAB_ID}:hover { border-color: #7c5cff; color: #c4b5fd; }
+ #${FAB_ID} .dot {
           width: 7px; height: 7px; border-radius: 50%;
           background: #4a4458; transition: background .2s;
         }
-        #${FAB_ID}.live .dot {
+ #${FAB_ID}.live .dot {
           background: #4d9fff;
           box-shadow: 0 0 7px #4d9fff;
           animation: orchPulse 1.6s ease-in-out infinite;
         }
-        #${FAB_ID} .n {
+ #${FAB_ID} .n {
           font-size: 11px; color: #6b6480;
         }
         @keyframes orchPulse {
           0%,100% { opacity: 1 } 50% { opacity: .35 }
         }
-        #${DRAWER_ID} {
+ #${DRAWER_ID} {
           position: fixed;
           right: 16px;
           bottom: 148px;
@@ -117,8 +117,8 @@ async function discoverPanelUrl() {
           overflow: hidden;
           flex-direction: column;
         }
-        #${DRAWER_ID}.open { display: flex; }
-        #${DRAWER_ID} .head {
+ #${DRAWER_ID}.open { display: flex; }
+ #${DRAWER_ID} .head {
           display: flex; align-items: center; gap: 10px;
           padding: 9px 12px;
           border-bottom: 1px solid #2a2f3a;
@@ -127,29 +127,29 @@ async function discoverPanelUrl() {
           color: #8b93a5;
           flex: 0 0 auto;
         }
-        #${DRAWER_ID} .head b { color: #e6e9ef; font-weight: 600; font-size: 13px; }
-        #${DRAWER_ID} .head .sp { flex: 1; }
-        #${DRAWER_ID} .head a, #${DRAWER_ID} .head button {
+ #${DRAWER_ID} .head b { color: #e6e9ef; font-weight: 600; font-size: 13px; }
+ #${DRAWER_ID} .head .sp { flex: 1; }
+ #${DRAWER_ID} .head a, #${DRAWER_ID} .head button {
           font: inherit; color: #8b93a5; background: #1e222b;
           border: 1px solid #2a2f3a; border-radius: 6px;
           padding: 3px 9px; cursor: pointer; text-decoration: none;
         }
-        #${DRAWER_ID} .head a:hover, #${DRAWER_ID} .head button:hover {
+ #${DRAWER_ID} .head a:hover, #${DRAWER_ID} .head button:hover {
           color: #e6e9ef; border-color: #3d4452;
         }
-        #${DRAWER_ID} iframe {
+ #${DRAWER_ID} iframe {
           flex: 1 1 auto; width: 100%; border: 0; background: #0f1115;
         }
-        #${DRAWER_ID} .err {
+ #${DRAWER_ID} .err {
           padding: 18px 20px;
           font: 13px/1.7 system-ui, "Segoe UI", "Microsoft YaHei", sans-serif;
           color: #ffb3b3;
         }
-        #${DRAWER_ID} .err code {
+ #${DRAWER_ID} .err code {
           background: #1e222b; padding: 2px 6px; border-radius: 4px;
           color: #cfe1f7; font-size: 12px;
         }
-        #${DRAWER_ID} .err .cmd {
+ #${DRAWER_ID} .err .cmd {
           display: block; margin: 10px 0; padding: 10px 12px;
           background: #161a22; border: 1px solid #2a2f3a; border-radius: 8px;
           color: #a5d6ff; font-family: Consolas, monospace; font-size: 12px;
@@ -165,7 +165,7 @@ async function discoverPanelUrl() {
         document.head.appendChild(tag)
       }
 
-      // ── 位置（localStorage，可拖动）──────────────────────────
+ // ── 位置（localStorage，可拖动）──────────────────────────
       function loadPos() {
         try {
           const raw = window.localStorage.getItem(POS_KEY)
@@ -191,7 +191,7 @@ async function discoverPanelUrl() {
         }
       }
 
-      // ── 抽屉 ─────────────────────────────────────────────────
+ // ── 抽屉 ─────────────────────────────────────────────────
       function buildDrawer() {
         if (drawer) return drawer
         drawer = document.createElement('div')
@@ -205,7 +205,7 @@ async function discoverPanelUrl() {
           '  <button type="button" data-act="close">关闭</button>',
           '</div>',
         ].join('')
-        // iframe 单独建，挂 onload/onerror（这才是真正的「服务在不在」判断）
+ // iframe 单独建，挂 onload/onerror（这才是真正的「服务在不在」判断）
         attachFrame(drawer)
         drawer.addEventListener('click', (ev) => {
           const t = ev.target
@@ -217,12 +217,12 @@ async function discoverPanelUrl() {
             attachFrame(drawer)
             return
           }
-          // 点空白处不关闭（里面是 iframe，点不到外层）
+ // 点空白处不关闭（里面是 iframe，点不到外层）
         })
         document.body.appendChild(drawer)
-  // 点「在新标签打开」时先探测实际端口（2026-11-28）
-  // 原来这个 <a> 的 href 用的是模块级 PANEL_URL（初始 8765），
-  // 但面板被占时会 +1 —— 链接就会指向错的端口。
+ // 点「在新标签打开」时先探测实际端口（2026-11-28）
+ // 原来这个 <a> 的 href 用的是模块级 PANEL_URL（初始 8765），
+ // 但面板被占时会 +1 —— 链接就会指向错的端口。
   const panelLink = drawer.querySelector('[data-orch-panel-link]')
   if (panelLink) {
     panelLink.addEventListener('click', async (ev) => {
@@ -242,11 +242,11 @@ async function discoverPanelUrl() {
         if (old) old.remove()
         const f = document.createElement('iframe')
         f.title = '编排面板'
-        // 先探测实际端口，再加载（2026-11-28）：
-  //   面板可能不在 8765（被占时会 +1），所以不能直接塞写死的地址。
+ // 先探测实际端口，再加载（2026-11-28）：
+ // 面板可能不在 8765（被占时会 +1），所以不能直接塞写死的地址。
   discoverPanelUrl().then((found) => {
     if (!found) {
-      // 一个端口都没探到 → 显示提示
+ // 一个端口都没探到 → 显示提示
       const hint = document.getElementById('orch-panel-hint')
       if (hint) {
         hint.style.display = 'block'
@@ -270,11 +270,11 @@ async function discoverPanelUrl() {
           fabBadge(false)
         })
         host.appendChild(f)
-        // 兜底：3 秒还没 load 就提示（iframe 无响应时 load 可能不触发）
+ // 兜底：3 秒还没 load 就提示（iframe 无响应时 load 可能不触发）
         window.setTimeout(() => {
           if (!host.querySelector('iframe')) return
           if (f.style.opacity === '0') {
-            // 还没 load 成功过 —— 给个可点的提示，但不强制移除 iframe
+ // 还没 load 成功过 —— 给个可点的提示，但不强制移除 iframe
             f.style.opacity = '1'
           }
         }, 3000)
@@ -315,7 +315,7 @@ async function discoverPanelUrl() {
         const want = (typeof open === 'boolean') ? open : !drawerOpen
         drawerOpen = want
         if (want) {
-          // 抽屉第一次打开、或者上次失败了，就重建 iframe
+ // 抽屉第一次打开、或者上次失败了，就重建 iframe
           if (!d.querySelector('iframe')) attachFrame(d)
           d.classList.add('open')
           refreshBadge()
@@ -324,10 +324,10 @@ async function discoverPanelUrl() {
         }
       }
 
-      // ── 状态徽标（有任务在跑就脉冲 + 显示数量）──────────────
+ // ── 状态徽标（有任务在跑就脉冲 + 显示数量）──────────────
       function refreshBadge() {
         if (!fab) return
-        // 用 no-cors 探一下服务在不在（拿不到内容也能知道连不连得上）
+ // 用 no-cors 探一下服务在不在（拿不到内容也能知道连不连得上）
         fetch(PANEL_URL + 'api/status', { cache: 'no-store' })
           .then((r) => r.json())
           .then((d) => {
@@ -339,11 +339,11 @@ async function discoverPanelUrl() {
             fab.dataset.online = '1'
           })
           .catch(() => {
-            // ⚠ 这里不能当成「服务挂了」——跨域请求失败和真挂了在浏览器里
-            // 表现一样（都是 catch）。之前就这样误判过：
-            // DSH 在 58285，面板在 8765，CORS 没配好 → fetch 被拦 →
-            // 弹「服务没起来」，其实服务好好的。
-            // 现在：只在徽标上保持「未知」，真正的离线判断交给 iframe 的 onerror。
+ // ⚠ 这里不能当成「服务挂了」——跨域请求失败和真挂了在浏览器里
+ // 表现一样（都是 catch）。之前就这样误判过：
+ // DSH 在 58285，面板在 8765，CORS 没配好 → fetch 被拦 →
+ // 弹「服务没起来」，其实服务好好的。
+ // 现在：只在徽标上保持「未知」，真正的离线判断交给 iframe 的 onerror。
             fab.classList.remove('live')
             const el = fab.querySelector('.n')
             if (el) el.textContent = ''
@@ -352,7 +352,7 @@ async function discoverPanelUrl() {
           })
       }
 
-      // ── FAB ──────────────────────────────────────────────────
+ // ── FAB ──────────────────────────────────────────────────
       function buildFab() {
         if (fab) return fab
         fab = document.createElement('div')
@@ -362,7 +362,7 @@ async function discoverPanelUrl() {
         document.body.appendChild(fab)
         applyPos()
 
-        // 拖动 + 点击
+ // 拖动 + 点击
         let sx = 0, sy = 0, moved = false, dragging = false, startRight = 16, startBottom = 108
 
         fab.addEventListener('pointerdown', (ev) => {
@@ -408,23 +408,23 @@ async function discoverPanelUrl() {
           fab.style.cursor = 'grab'
         })
 
-        // 每 5 秒刷一次徽标（轻量，只读一个 JSON）
+ // 每 5 秒刷一次徽标（轻量，只读一个 JSON）
         setInterval(refreshBadge, 5000)
         refreshBadge()
         return fab
       }
 
-      // ── 客户端插件定义 ───────────────────────────────────────
+ // ── 客户端插件定义 ───────────────────────────────────────
       function apply(ctx) {
         if (typeof document === 'undefined') return
         installStyle()
-        // 等 DOM 就绪
+ // 等 DOM 就绪
         if (document.body) {
           buildFab()
         } else {
           document.addEventListener('DOMContentLoaded', buildFab, { once: true })
         }
-        // 窗口缩放时把按钮收回可视区
+ // 窗口缩放时把按钮收回可视区
         window.addEventListener('resize', () => {
           if (!fab) return
           const cs = window.getComputedStyle(fab)

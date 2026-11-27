@@ -35,8 +35,8 @@ sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # Python 版本要求（单一来源，改这一处就生效）
-#   MIN：硬要求，低于这个直接失败
-#   SOFT：低于这个但能跑（只是 CI 没验证过），提醒但不拦
+# MIN：硬要求，低于这个直接失败
+# SOFT：低于这个但能跑（只是 CI 没验证过），提醒但不拦
 MIN_PYTHON = (3, 11)
 SOFT_PYTHON = (3, 9)
 PKG_NAME = 'dsh-orch'
@@ -82,7 +82,7 @@ def check_python():
         return True
 
     if cur2 >= SOFT_PYTHON:
-        # 能跑，但没验证过 —— 提醒但不拦
+ # 能跑，但没验证过 —— 提醒但不拦
         warn('%s 低于验证过的版本 %d.%d' % (
             ver_str, MIN_PYTHON[0], MIN_PYTHON[1]),
              '语法上应该能用（%d.%d+ 就够），但 CI 只在 %d.%d+ 上验证过'
@@ -100,7 +100,7 @@ def check_python():
 
 def check_pyyaml():
     try:
-        import yaml  # noqa: F401
+ import yaml # noqa: F401
         ok('PyYAML 可用')
         return True
     except ImportError:
@@ -170,19 +170,19 @@ def check_installed(dsh, profiles):
         if os.path.exists(link):
             target = ''
             try:
-                # Windows junction
+ # Windows junction
                 if hasattr(os, 'readlink'):
                     target = os.readlink(link)
             except Exception:
                 pass
             if not target:
-                # 退而检查它是不是指向本插件
+ # 退而检查它是不是指向本插件
                 try:
                     same = os.path.samefile(link, HERE)
                     target = HERE if same else '(未知)'
                 except Exception:
                     target = '(未知)'
-            # 去掉 Windows 长路径前缀（显示用，不影响功能）
+ # 去掉 Windows 长路径前缀（显示用，不影响功能）
             if target.startswith('\\\\?\\'):
                 target = target[4:]
             installed.append((prof, link, target))
@@ -220,8 +220,8 @@ def check_preset_models(dsh):
             pass
 
     if not slots:
-        # 配置还没生成 → 用 DEFAULTS 检查
-        # 这样陌生人第一次跑 setup 就能看到「预设模型你这里有 key 吗」
+ # 配置还没生成 → 用 DEFAULTS 检查
+ # 这样陌生人第一次跑 setup 就能看到「预设模型你这里有 key 吗」
         try:
             sys.path.insert(0, os.path.join(HERE, 'python'))
             import orch_config as _cfg
@@ -236,14 +236,14 @@ def check_preset_models(dsh):
     if source:
         print('  （检查的是%s）' % source)
 
-    # 已知 provider（和 orch_vision.py 的 PROVIDERS 表保持一致）
+ # 已知 provider（和 orch_vision.py 的 PROVIDERS 表保持一致）
     KNOWN_PROVIDERS = {
         'deepseek', 'glm', 'qwen', 'qwen2', 'kimi', 'doubao',
         'ollama', 'gemini', 'provider', 'provider', 'mf',
         'openai', 'anthropic', 'grok',
     }
 
-    # 读凭据，看哪些 provider 有 key
+ # 读凭据，看哪些 provider 有 key
     have_key = set()
     cred = os.path.join(dsh, '.credentials.yaml')
     if os.path.exists(cred):
@@ -252,12 +252,12 @@ def check_preset_models(dsh):
             d = yaml.safe_load(io.open(cred, encoding='utf-8').read()) or {}
             refs = d.get('refs') or {}
             for k, v in refs.items():
-                # DEEPSEEK_API_KEY → deepseek
+ # DEEPSEEK_API_KEY → deepseek
                 if k.endswith('_API_KEY') and isinstance(v, (str, dict)):
                     have_key.add(k[:-len('_API_KEY')].lower())
         except Exception:
             pass
-    # 环境变量里也算
+ # 环境变量里也算
     for p in KNOWN_PROVIDERS:
         if os.environ.get(p.upper() + '_API_KEY'):
             have_key.add(p)
@@ -274,13 +274,13 @@ def check_preset_models(dsh):
 
         prov = model.split(':', 1)[0] if ':' in model else ''
         if not prov:
-            # 没写 provider（只有模型名）→ 靠插件猜，提示一下
+ # 没写 provider（只有模型名）→ 靠插件猜，提示一下
             unknown_prov.append((name, model, '没写 provider 前缀'))
             continue
         if prov not in KNOWN_PROVIDERS:
             unknown_prov.append((name, model, 'provider %r 不认识' % prov))
             continue
-        # ollama 本地不需要真 key
+ # ollama 本地不需要真 key
         if prov == 'ollama':
             continue
         if prov not in have_key:
@@ -385,7 +385,7 @@ def do_fill(dsh):
     print('  检测到 %d 个 provider 有 key：%s'
           % (len(have), ', '.join(sorted(have))))
 
-    # 按优先级排可用模型
+ # 按优先级排可用模型
     available = [(prov, model, desc) for prov, model, desc in GENERIC_MODELS
                  if prov in have]
     if not available:
@@ -400,13 +400,13 @@ def do_fill(dsh):
         print('    %-28s %s' % (model, desc))
     print()
 
-    # 读配置（没有就生成）
+ # 读配置（没有就生成）
     cfg_path = os.path.join(dsh, 'orch-config.json')
     if not os.path.exists(cfg_path):
         try:
             sys.path.insert(0, os.path.join(HERE, 'python'))
             import orch_config as _c
-            _c.load()      # 会自动生成
+ _c.load() # 会自动生成
         except Exception as e:
             warn('生成配置失败', str(e)[:80])
             return 1
@@ -419,9 +419,9 @@ def do_fill(dsh):
 
     slots = cfg.setdefault('slots', {})
 
-    # 按岗位分配：便宜通用 → 干活的槽位；强一点 → 评审
-    cheapest = available[0][1]          # 最便宜/最通用的那个
-    # 评审想要强一点的：优先 reasoner，其次最后一个可用
+ # 按岗位分配：便宜通用 → 干活的槽位；强一点 → 评审
+ cheapest = available[0][1] # 最便宜/最通用的那个
+ # 评审想要强一点的：优先 reasoner，其次最后一个可用
     strong = None
     for prov, model, desc in available:
         if 'reasoner' in model:
@@ -449,14 +449,14 @@ def do_fill(dsh):
         slots[name] = cur
         filled.append((name, model))
 
-    # vision / video 单独处理（要能看图的）
+ # vision / video 单独处理（要能看图的）
     for name in ('vision', 'video'):
         cur = slots.get(name) or {}
         old_model = (cur.get('model') or '').strip()
         if old_model and not old_model.startswith('@@'):
             skipped.append((name, old_model))
             continue
-        # 有 ollama 且有视觉模型 → 用本地
+ # 有 ollama 且有视觉模型 → 用本地
         if 'ollama' in have:
             try:
                 import subprocess as _sp
@@ -475,7 +475,7 @@ def do_fill(dsh):
                     continue
             except Exception:
                 pass
-        # 否则用能看图的云端
+ # 否则用能看图的云端
         vis = None
         for prov, model, desc in available:
             if prov == 'gemini':
@@ -514,8 +514,8 @@ def do_fill(dsh):
 # profile/package.json 的 bundles 管理
 # ============================================================
 # DSH 加载插件的两个条件（在 profile/package.json 里）：
-#   ① dependencies 里有它（link: 或版本）
-#   ② dsh.profile.bundles 里列出它
+# ① dependencies 里有它（link: 或版本）
+# ② dsh.profile.bundles 里列出它
 # 只做 ① 等于没装 —— 插件不会被加载，工具一个都不出现。
 
 def _profile_pkg_path(dsh, prof):
@@ -542,7 +542,7 @@ def _backup_profile_pkg(path):
     try:
         os.makedirs(bak_dir, exist_ok=True)
     except Exception:
-        # 实在建不了就放系统临时目录（仍然跨平台合法）
+ # 实在建不了就放系统临时目录（仍然跨平台合法）
         import tempfile
         bak_dir = tempfile.mkdtemp(prefix='orch-backup-')
     dst = os.path.join(bak_dir, 'package.json.%s-%s'
@@ -568,7 +568,7 @@ def do_add_bundles(dsh, prof, dry=False):
     profile_f = dsh_f.setdefault('profile', {})
     bundles = profile_f.setdefault('bundles', [])
 
-    # ① dependencies（DSH 加载的第一个条件）
+ # ① dependencies（DSH 加载的第一个条件）
     deps = d.setdefault('dependencies', {})
     link_val = 'link:%s' % HERE.replace(os.sep, '/')
     if deps.get(PKG_NAME) != link_val:
@@ -578,7 +578,7 @@ def do_add_bundles(dsh, prof, dry=False):
             deps[PKG_NAME] = link_val
             changed_deps = True
 
-    # ② dsh.profile.bundles（第二个条件）
+ # ② dsh.profile.bundles（第二个条件）
     if PKG_NAME in bundles:
         if not dry and deps.get(PKG_NAME) == link_val:
             ok('dependencies 和 bundles 都已经有 %s 了' % PKG_NAME)
@@ -630,7 +630,7 @@ def do_install(dsh, profiles, target_profile=None):
              fix='先启动一次 DSH，它会创建 default profile')
         return 1
 
-    # 选 profile
+ # 选 profile
     prof = target_profile or profiles[0]
     if prof not in profiles:
         fail('profile 不存在：%s' % prof, '可用：%s' % ', '.join(profiles))
@@ -659,10 +659,10 @@ def do_install(dsh, profiles, target_profile=None):
              fix='先删掉它：rmdir / del "%s"' % link)
         return 1
 
-    # 建父目录
+ # 建父目录
     os.makedirs(nm, exist_ok=True)
 
-    # 建链接
+ # 建链接
     try:
         if platform.system() == 'Windows':
             r = subprocess.run(['cmd', '/c', 'mklink', '/J', link, HERE],
@@ -681,14 +681,14 @@ def do_install(dsh, profiles, target_profile=None):
              fix='手动建：ln -s "%s" "%s"' % (HERE, link))
         return 1
 
-    # ★ 第二步：profile/package.json 里两样都要有（2026-11-28 补）
-    #
-    # DSH 加载插件需要两个条件：
-    #   ① dependencies 里有它（值可以是 "link:<路径>" 或版本号）
-    #   ② dsh.profile.bundles 里列出它
-    #
-    # 原来只做了 ①（junction 等价于 link）和漏了 ②，后来又只补了 ② 而没确认 ①，
-    # 注释里写着「两个条件」但代码只做一半 —— 这次两个都做。
+ # ★ 第二步：profile/package.json 里两样都要有（2026-11-28 补）
+ #
+ # DSH 加载插件需要两个条件：
+ # ① dependencies 里有它（值可以是 "link:<路径>" 或版本号）
+ # ② dsh.profile.bundles 里列出它
+ #
+ # 原来只做了 ①（junction 等价于 link）和漏了 ②，后来又只补了 ② 而没确认 ①，
+ # 注释里写着「两个条件」但代码只做一半 —— 这次两个都做。
     print()
     print('  第二步：在 profile/package.json 里登记（不改这步插件不会被加载）')
     if not do_add_bundles(dsh, prof):
@@ -720,11 +720,11 @@ def do_uninstall(dsh, profiles):
             continue
         try:
             if platform.system() == 'Windows':
-                os.rmdir(link)      # junction 用 rmdir
+ os.rmdir(link) # junction 用 rmdir
             else:
                 os.unlink(link)
             ok('删掉 %s' % link)
-            # 同时从 bundles 移除
+ # 同时从 bundles 移除
             do_remove_bundles(dsh, prof)
             removed += 1
         except Exception as e:
@@ -800,7 +800,7 @@ def main():
     check_config(dsh)
     check_preset_models(dsh)
 
-    # 动作
+ # 动作
     if a.fill:
         return do_fill(dsh)
 
@@ -812,7 +812,7 @@ def main():
             sys.path.insert(0, open_dir)
         return do_install(dsh, profiles, a.profile or None)
 
-    # 只检查：给结论
+ # 只检查：给结论
     head('结论')
     if problems:
         print('  有 %d 个问题需要先解决：' % len(problems))

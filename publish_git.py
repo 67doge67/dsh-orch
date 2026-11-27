@@ -110,7 +110,7 @@ def check_clean():
     else:
         print('  ✓ 干净')
 
-    # .gitignore 在不在
+ # .gitignore 在不在
     gi = os.path.join(HERE, '.gitignore')
     if os.path.exists(gi):
         print('  ✓ .gitignore 在')
@@ -137,7 +137,7 @@ def do_init():
 
     ok, out = run(['git', 'init', '-b', 'main'])
     if not ok:
-        # 老版本 git 不支持 -b
+ # 老版本 git 不支持 -b
         ok2, out2 = run(['git', 'init'])
         if not ok2:
             print('  ✗ 初始化失败: %s' % out2[:200])
@@ -197,7 +197,7 @@ def do_commit(message, dry=False):
         return False
     print('  ✓ 已暂存')
 
-    # 再确认暂存区里没有不该有的
+ # 再确认暂存区里没有不该有的
     ok, staged = run(['git', 'diff', '--cached', '--name-only'])
     if ok and staged:
         staged_files = [f for f in staged.split('\n') if f.strip()]
@@ -223,7 +223,7 @@ def do_commit(message, dry=False):
                 print('    ' + line[:100])
         return False
 
-    # 取 commit 短哈希
+ # 取 commit 短哈希
     ok, h = run(['git', 'rev-parse', '--short', 'HEAD'])
     print('  ✓ 提交完成：%s' % (h.split('\n')[0] if ok else '?'))
 

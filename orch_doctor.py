@@ -41,7 +41,7 @@ EXAMPLES = os.path.join(HERE, 'examples', 'tool-calls.json')
 TESTS = os.path.join(HERE, 'tests', 'contract.test.mjs')
 CAPS = os.path.join(PY_DIR, 'model_capabilities.json')
 
-results = []      # (类别, 名称, 状态, 详情)
+results = [] # (类别, 名称, 状态, 详情)
 
 
 def add(cat, name, ok, detail='', fix=''):
@@ -55,18 +55,18 @@ def add(cat, name, ok, detail='', fix=''):
 # 1. 文件完整性
 # ============================================================
 REQUIRED_PY = [
-    # 核心执行
+ # 核心执行
     'orch_agent.py', 'orch_deliver.py', 'orch_vision.py',
-    # 配置与状态
+ # 配置与状态
     'orch_config.py', 'orch_slots.py', 'orch_status.py',
-    # 调度与推荐
+ # 调度与推荐
     'orch_route.py', 'orch_models.py', 'orch_probe.py', 'run_many.py',
-    # 检查与评审
+ # 检查与评审
     'orch_gate.py', 'run_pipeline.py', 'review_loop.py',
     'judge_discrimination.py', 'judge_subtle.py',
     'check_impl.py', 'check_coverage.py', 'check_branch.py',
     'report_schema.py', 'exec_lines.py',
-    # 用量
+ # 用量
     'usage_track.py',
 ]
 
@@ -98,7 +98,7 @@ def check_files():
         add(cat, rel, os.path.exists(p), desc if not os.path.exists(p) else '',
             '这个文件是必需的' if not os.path.exists(p) else '')
 
-    # 空文件（改坏过之后可能变成 0 字节）
+ # 空文件（改坏过之后可能变成 0 字节）
     empty = []
     for root, _dirs, files in os.walk(HERE):
         if '__pycache__' in root or '.git' in root:
@@ -133,7 +133,7 @@ def check_tools():
         '实际：' + ', '.join(sorted(tools_js)),
         '少于 10 个说明有工具的注册被改坏了')
 
-    # examples
+ # examples
     if os.path.exists(EXAMPLES):
         try:
             d = json.loads(io.open(EXAMPLES, encoding='utf-8').read())
@@ -153,7 +153,7 @@ def check_tools():
             + ('  examples 多：' + ', '.join(sorted(only_ex)) if only_ex else ''),
             '每加一个工具都要在 examples/tool-calls.json 里加一份样例')
 
-    # tests
+ # tests
     if os.path.exists(TESTS):
         t = io.open(TESTS, encoding='utf-8').read()
         m = re.search(r'EXPECTED_TOOLS\s*=\s*\[([^\]]*)\]', t, re.S)
@@ -192,11 +192,11 @@ def check_slots():
         add(cat, '能列出槽位', False, str(e)[:120])
         return
 
-    # 每个槽位能不能解析（@引用链断没断）
+ # 每个槽位能不能解析（@引用链断没断）
     broken = []
     for n in names:
         try:
-            # 有 model 但解析出 None 的
+ # 有 model 但解析出 None 的
             raw = (cfg.slots().get(n) or {}).get('model')
             resolved = cfg.slot(n)
             if raw and resolved is None and not str(raw).startswith('@@'):
@@ -206,19 +206,19 @@ def check_slots():
     add(cat, '所有槽位的 @引用都能解析', not broken,
         '; '.join(broken[:4]), '检查 @引用链，或者改回模型名')
 
-    # 关键槽位在不在（这些是代码里硬依赖的）
+ # 关键槽位在不在（这些是代码里硬依赖的）
     for need in ('executor', 'gatekeeper'):
         add(cat, '有 %s 槽位' % need, need in names,
             '代码里有地方硬引用它',
             '在 DEFAULTS 或 orch-config.json 里加回来')
 
-    # DEFAULTS 和实际配置的键要能对上（不能有 DEFAULTS 里没有、也没注释说明的）
+ # DEFAULTS 和实际配置的键要能对上（不能有 DEFAULTS 里没有、也没注释说明的）
     try:
         dflt = set((cfg.DEFAULTS.get('slots') or {}).keys())
         real = set(names)
         extra = real - dflt
         add(cat, '配置里的槽位都在 DEFAULTS 里（或是有意的自定义）',
-            True if not extra else True,      # 自定义槽位是允许的，只提示
+ True if not extra else True, # 自定义槽位是允许的，只提示
             ('自定义槽位：' + ', '.join(sorted(extra))) if extra else '')
     except Exception:
         pass
@@ -241,7 +241,7 @@ def check_caps():
 
     routing = d.get('task_routing') or {}
 
-    # 公开版是空框架（2026-11-28）—— 空是合法状态，只要有说明
+ # 公开版是空框架（2026-11-28）—— 空是合法状态，只要有说明
     is_empty_framework = (not routing) and (d.get('_about') or d.get('note'))
     if is_empty_framework:
         add(cat, '路由表是空框架（公开版的正常状态）', True,
@@ -268,7 +268,7 @@ def check_caps():
         '实际：' + ', '.join(sorted(tiers)),
         '至少要有 easy / hard 两档')
 
-    # 视觉能力标记
+ # 视觉能力标记
     models = d.get('models') or {}
     has_vision_field = any(isinstance(m, dict) and 'vision' in m
                            for m in models.values())
@@ -306,10 +306,10 @@ def check_python(quick=False):
         if not os.path.exists(p):
             continue
 
-        # 先看这个脚本认不认 --help
-        #   有 argparse → 认，跑 --help 应该退出 0
-        #   没有 argparse → 位置参数脚本，--help 会被当参数
-        #                   这种看它有没有输出「用法 / usage / 例如」提示
+ # 先看这个脚本认不认 --help
+ # 有 argparse → 认，跑 --help 应该退出 0
+ # 没有 argparse → 位置参数脚本，--help 会被当参数
+ # 这种看它有没有输出「用法 / usage / 例如」提示
         try:
             src = io.open(p, encoding='utf-8', errors='replace').read()
         except Exception:
@@ -323,16 +323,16 @@ def check_python(quick=False):
                 'utf-8', 'replace')
 
             if uses_argparse:
-                # argparse 脚本：--help 必须退出 0
+ # argparse 脚本：--help 必须退出 0
                 if r.returncode != 0:
                     cant.append('%s (exit=%d)' % (f, r.returncode))
                 continue
 
-            # 非 argparse：只要它给了用法提示，就算「能启动」
+ # 非 argparse：只要它给了用法提示，就算「能启动」
             if any(k in out for k in ('用法', 'usage', 'Usage', '例如', 'Example')):
                 skipped.append(f)
                 continue
-            # 什么都没输出，而且崩了 → 才算失败
+ # 什么都没输出，而且崩了 → 才算失败
             if r.returncode != 0:
                 first = out.strip().split('\n')[-1][:70] if out.strip() else '无输出'
                 cant.append('%s (exit=%d %s)' % (f, r.returncode, first))
@@ -373,36 +373,36 @@ def check_hardcoded():
 
         lines = src.split('\n')
 
-        # 标出 __main__ 块的范围
+ # 标出 __main__ 块的范围
         main_start = None
         for i, l in enumerate(lines):
             if l.strip().startswith("if __name__"):
                 main_start = i
                 break
 
-        # 标出「在字符串拼接里」的行（多半是帮助文本）
-        # 判据：这一行没有赋值给变量，只是 '...' 或 + '...'
+ # 标出「在字符串拼接里」的行（多半是帮助文本）
+ # 判据：这一行没有赋值给变量，只是 '...' 或 + '...'
         for ln, line in enumerate(lines, 1):
             st = line.strip()
             if not st:
                 continue
             if st.startswith('#'):
                 continue
-            # 在 __main__ 自测块里 → 跳过
+ # 在 __main__ 自测块里 → 跳过
             if main_start is not None and (ln - 1) >= main_start:
                 continue
 
-            # 是不是真在赋值/传参（有 = 或 ( 或 , 开头）
+ # 是不是真在赋值/传参（有 = 或 ( 或 , 开头）
             if not re.search(r"[=,(]\s*r?['\"][A-Za-z]:[\\/][A-Za-z]", line):
                 continue
 
-            # 排除：整行只是字符串字面量（帮助文本里的例子）
-            # 例：  '     ["python", "D:/checks/x.py", "<workdir>"]',
+ # 排除：整行只是字符串字面量（帮助文本里的例子）
+ # 例： ' ["python", "D:/checks/x.py", "<workdir>"]',
             stripped_no_comma = st.rstrip(',').strip()
             if (stripped_no_comma.startswith("'") and stripped_no_comma.endswith("'")) or \
                (stripped_no_comma.startswith('"') and stripped_no_comma.endswith('"')):
-                # 纯字符串行 → 大概率是提示文本
-                # 但如果它是赋值语句的右边（x = '...'），那是真路径
+ # 纯字符串行 → 大概率是提示文本
+ # 但如果它是赋值语句的右边（x = '...'），那是真路径
                 if not re.search(r'=\s*[\'"]', stripped_no_comma):
                     continue
 
@@ -433,7 +433,7 @@ def check_version_docs():
 
     versions = {}
 
-    # setup —— 直接 import 它的常量（单一来源，不会读错分支）
+ # setup —— 直接 import 它的常量（单一来源，不会读错分支）
     p_setup = os.path.join(HERE, 'orch_setup.py')
     if os.path.exists(p_setup):
         c = io.open(p_setup, encoding='utf-8').read()
@@ -441,12 +441,12 @@ def check_version_docs():
         if m:
             versions['orch_setup.py'] = '%s.%s' % (m.group(1), m.group(2))
         else:
-            # 退而用旧写法（兼容）
+ # 退而用旧写法（兼容）
             m2 = _re.search(r'v >= \((\d), (\d)\)', c)
             if m2:
                 versions['orch_setup.py'] = '%s.%s' % (m2.group(1), m2.group(2))
 
-    # README
+ # README
     p_readme = os.path.join(HERE, 'README.md')
     if os.path.exists(p_readme):
         c = io.open(p_readme, encoding='utf-8').read()
@@ -454,7 +454,7 @@ def check_version_docs():
         if m:
             versions['README.md'] = m.group(1)
 
-    # CI
+ # CI
     p_ci = os.path.join(HERE, '.github', 'workflows', 'ci.yml')
     if os.path.exists(p_ci):
         c = io.open(p_ci, encoding='utf-8').read()
@@ -463,7 +463,7 @@ def check_version_docs():
             vers = [v.strip().strip("'\"") for v in m.group(1).split(',')]
             versions['CI 测的'] = vers[0] if vers else '?'
 
-    # 主要求应当是「最严格的那个」
+ # 主要求应当是「最严格的那个」
     setup_v = versions.get('orch_setup.py')
     readme_v = versions.get('README.md')
     ci_v = versions.get('CI 测的')
@@ -478,7 +478,7 @@ def check_version_docs():
             'setup=%s, README=%s' % (setup_v, readme_v))
 
     if readme_v and ci_v:
-        # CI 最低版本不应高于 README 要求（否则说明要求的版本没测过）
+ # CI 最低版本不应高于 README 要求（否则说明要求的版本没测过）
         try:
             ci_min = tuple(int(x) for x in ci_v.split('.')[:2])
             rd_min = tuple(int(x) for x in readme_v.split('.')[:2])
@@ -507,7 +507,7 @@ def check_tool_count_docs():
     """
     cat = '文档一致性'
 
-    # 实际数
+ # 实际数
     if not os.path.exists(INDEX_JS):
         add(cat, '能读 index.js', False)
         return
@@ -516,7 +516,7 @@ def check_tool_count_docs():
     n2 = set(re.findall(r"makeCheckTool\(\s*'(orch_\w+)'", js))
     actual = len(n1 | n2)
 
-    # orch_agent 的子工具数
+ # orch_agent 的子工具数
     sub = None
     p_agent = os.path.join(PY_DIR, 'orch_agent.py')
     if os.path.exists(p_agent):
@@ -580,7 +580,7 @@ def check_inline_guard():
         add(cat, '能加载 check_inline_code', False, str(e)[:80])
         return
 
-    # (命令, 期望是否放行)
+ # (命令, 期望是否放行)
     CASES = [
         ('python -c "print(1)"', False),
         ('python -O -c "print(1)"', False),
@@ -590,7 +590,7 @@ def check_inline_guard():
         ('powershell -c "Get-Process"', False),
         ('powershell -Command "Get-Process"', False),
         ('pwsh -c "ls"', False),
-        # 这些不该误伤
+ # 这些不该误伤
         ('python x.py', True),
         ('g++ -o out a.cpp', True),
         ('powershell -File s.ps1', True),
@@ -640,7 +640,7 @@ def main():
         print(json.dumps(results, ensure_ascii=False, indent=2))
         return 0 if all(r['ok'] for r in results) else 1
 
-    # 按类别输出
+ # 按类别输出
     cats = []
     for r in results:
         if r['cat'] not in cats:
@@ -665,7 +665,7 @@ def main():
             if not r['ok'] and r['fix']:
                 print('         → %s' % r['fix'][:110])
 
-    # 结论
+ # 结论
     n_ok = sum(1 for r in results if r['ok'])
     n_all = len(results)
     bad = [r for r in results if not r['ok']]

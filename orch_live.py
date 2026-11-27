@@ -69,7 +69,7 @@ def find_node():
                 return cand
         except Exception:
             pass
-    # 从 DSH 的 runtime 目录找
+ # 从 DSH 的 runtime 目录找
     import glob
     pats = [
         os.path.expanduser('~/.dsh/dsh-runtimes/*/dependencies/node/bin/node.exe'),
@@ -107,7 +107,7 @@ def check_install(dsh):
         if not os.path.exists(link):
             continue
 
-        # ①-a junction
+ # ①-a junction
         try:
             same = os.path.samefile(link, HERE)
         except Exception:
@@ -116,7 +116,7 @@ def check_install(dsh):
             '指向别处' if not same else '',
             '重装：python orch_setup.py --install --profile %s' % prof)
 
-        # ①-b bundles
+ # ①-b bundles
         pj = os.path.join(prof_dir, 'package.json')
         in_bundles = False
         if os.path.exists(pj):
@@ -153,7 +153,7 @@ def check_module_load():
 
     add('找到 node', True, node)
 
-    # 生成测试脚本：真实 import + 假 ctx + 断言
+ # 生成测试脚本：真实 import + 假 ctx + 断言
     test_js = r'''
 import { pathToFileURL } from 'node:url'
 
@@ -196,7 +196,7 @@ try {
     process.exit(0)
   }
 
-  // 检查每个工具
+ // 检查每个工具
   const problems = []
   for (const t of tools) {
     if (!t.output) {
@@ -233,7 +233,7 @@ try {
         out = (r.stdout or b'').decode('utf-8', 'replace').strip()
         err = (r.stderr or b'').decode('utf-8', 'replace').strip()
 
-        # 取最后一行 JSON
+ # 取最后一行 JSON
         lines = [l for l in out.split('\n') if l.strip()]
         data = None
         for l in reversed(lines):
@@ -355,7 +355,7 @@ def main():
     check_module_load()
     check_boot_log(dsh)
 
-    # 结论
+ # 结论
     n_ok = sum(1 for r in results if r['ok'])
     n_all = len(results)
     bad = [r for r in results if not r['ok']]
