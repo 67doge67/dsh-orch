@@ -172,38 +172,35 @@ def route(task, difficulty, table=None):
 
     first = usable[0]
     info = models.get(first) or {}
-    reason_bits = []
-    if info.get('strengths'):
-        reason_bits.append('擅长：' + '、'.join(info['strengths'][:3]))
-    ev = info.get('evidence') or {}
-    if ev.get('official_rank'):
-        reason_bits.append(ev['official_rank'])
-    if ev.get('our_test'):
-        reason_bits.append(ev['our_test'])
-    if info.get('weaknesses'):
-        reason_bits.append('注意：' + '、'.join(info['weaknesses'][:2]))
 
-    # 置信度：档位里只有一个候选 → 低（没得比）；有多个 → 中；有官方排名佐证 → 高
-    if len(usable) == 1 and not ev.get('official_rank'):
-        conf = 'low'
-    elif ev.get('official_rank'):
-        conf = 'high'
-    else:
-        conf = 'medium'
+    # 2026-11-28 改（去本机化）：
+    #   原来这里会拼「擅长：X / 注意：Y / 官方赛排名第 1」这些说明，
+    #   而 conf 还会因为 evidence.official_rank **被抬成 high**。
+    #   那些都是**写死在数据里的判断**，模型三个月一换代就过期。
+    #   府主定的：强弱让装机的人自己判断，或者机子自己测 —— 插件不预设。
+    #
+    #   现在理由只说客观的事：按你的 task_routing 选了哪个档位的第一个可用模型。
+    #   置信度也只看客观的：候选有几个。
+    reason_bits = ['按你的 task_routing「%s / %s」档' % (task, difficulty)]
+
+    # 置信度：只看候选数（客观，可验证）
+    #   1 个候选 → low（没得比）
+    #   2+ 个候选 → medium（有得挑，但为什么选第一个？因为是你排的顺序）
+    conf = 'low' if len(usable) == 1 else 'medium'
 
     alts = []
     for m in usable[1:]:
         mi = models.get(m) or {}
         alts.append({
             'model': m,
-            'layer': mi.get('layer') or '未知',
-            'strengths': mi.get('strengths') or [],
-            'why_not_first': '同档位备选；首选是 %s' % first,
+            # 2026-11-28 去本机化：不再带 layer / strengths（那是预设判断）
+            'why_not_first': '同档位备选；你把它排在第 %d 位'
+                             % (usable.index(m) + 1),
         })
 
     return {
         'recommended': first,
-        'layer': info.get('layer') or '未知',
+        # 2026-11-28 去本机化：不再返回 layer（预设分类）
         'reason': '；'.join(reason_bits) or '按能力表 %s/%s 首选' % (task, difficulty),
         'alternatives': alts,
         'confidence': conf,

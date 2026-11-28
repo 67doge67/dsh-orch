@@ -50,43 +50,11 @@ except Exception:
     _PY = sys.executable
 
 
-# ---------------------------------------------------------------------------
-# ① 名字启发式（免费）
-# ---------------------------------------------------------------------------
-TIER_WORDS = {
-    'light': ['flash', 'lite', 'mini', 'small', 'tiny', 'turbo', 'air', 'nano'],
-    'standard': ['standard', 'medium', 'chat', 'instruct'],
-    'heavy': ['pro', 'max', 'ultra', 'opus', 'large', 'thinking', 'reasoner',
-              'r1', 'o1', 'o3', 'sol', 'astra', 'fable'],
-    'code': ['coder', 'code', 'devstral', 'codestral'],
-    'vision': ['vl', 'vision', 'omni', 'multimodal'],
-}
 
 
-def guess_tier(model_id):
-    """按名字猜档位。返回 (tier, evidence)。"""
-    m = (model_id or '').lower()
-    # coder 优先（它也是代码模型）
-    for tier, words in TIER_WORDS.items():
-        for w in words:
-            if w in m:
-                return tier, '名字里有「%s」' % w
-    # 参数量后缀（7b / 70b / 405b）
-    mm = re.search(r'(\d+)\s*b\b', m)
-    if mm:
-        n = int(mm.group(1))
-        if n <= 10:
-            return 'light', '参数量 %db（小）' % n
-        if n <= 80:
-            return 'standard', '参数量 %db（中）' % n
-        return 'heavy', '参数量 %db（大）' % n
-    return 'standard', '名字里没有档位词，按中等处理'
-
-
-# ---------------------------------------------------------------------------
-# ② 深度探针
-# ---------------------------------------------------------------------------
-# 每个题：（编号，名称，prompt，判定函数，期望）
+# 2026-11-28 去本机化：删掉了 guess_tier()（按模型名猜 flagship/fast）。
+# 理由：模型三个月一换代，按名字猜的档位半年就错；而且它只用于打印一行说明，不参与任何选择。
+# 强弱改由：(a) 用户自己填；(b) 下面的 T1-T5 实测结果。
 PROBES = [
     {
         'id': 'T1',
@@ -251,7 +219,7 @@ def probe_model(provider, model_id, base=None, key=None, timeout=180,
         except Exception:
             pass
 
-    tier_guess, tier_why = guess_tier(model_id)
+    # tier_guess 已删（去本机化）
 
     results = []
     total_seconds = 0.0
@@ -363,8 +331,6 @@ def probe_model(provider, model_id, base=None, key=None, timeout=180,
     return {
         'provider': provider,
         'model': model_id,
-        'tier_guess': tier_guess,
-        'tier_why': tier_why,
         'position': position,
         'position_why': position_why,
         'use_for': use_for_map.get(position, ''),
@@ -395,7 +361,7 @@ def format_report(rep, verbose=True):
     """把报告排成给人看的样子。"""
     lines = []
     lines.append('  %s / %s' % (rep['provider'], rep['model']))
-    lines.append('    档位（名字猜）: %s —— %s' % (rep['tier_guess'], rep['tier_why']))
+    # 档位（名字猜）已删 —— 强弱看实测结果（T1-T5）
     lines.append('    位置（实测）  : 【%s】%s' % (
         POSITION_LABEL.get(rep['position'], rep['position']), rep['position_why']))
     lines.append('    用途          : %s' % rep['use_for'])
