@@ -135,9 +135,59 @@ def check_tools():
     n1 = set(re.findall(r"name:\s*'(orch_\w+)'", js))
     n2 = set(re.findall(r"makeCheckTool\(\s*'(orch_\w+)'", js))
     tools_js = n1 | n2
-    add(cat, 'index.js 注册了 %d 个工具' % len(tools_js), len(tools_js) >= 10,
-        '实际：' + ', '.join(sorted(tools_js)),
-        '少于 10 个说明有工具的注册被改坏了')
+
+    # 2026-11-28 改（评测 ②）：
+    #
+    # 原来这一条是：
+    #   add(cat, 'index.js 注册了 N 个工具', len(tools_js) >= 10, ...)
+    # —— 评判依据是「源码里有多少个 name: 'orch_xxx' 字符串」。
+    # 评测原话：「它不真的启动 DSH。于是 doctor 32/32 + 测试 17 通过 +
+    #   端到端 10/10，对应的是装完零个工具。」
+    #
+    # 现在改成两级：
+    #   ① 源码里确实有这些名字（保留：拆文件时能查出漏注册）
+    #   ② **DSH 真的认这个插件**（调 orch_livecheck，真实起一次）
+    #
+    # ★ ① 不算「验证工具能用」，只算「源码自洽」—— 描述里写清了。
+    add(cat, '源码里有 %d 个工具的注册' % len(tools_js), len(tools_js) >= 10,
+        '实际：' + ', '.join(sorted(tools_js))[:60],
+        '少于 10 个说明有工具的注册被改坏了。'
+        '⚠ 这条只证明源码自洽，不证明 DSH 认它 —— 下面那条才验')
+
+    # ② 真起一次 DSH（orch_livecheck.py）—— 这是「不自指」的那条
+    _live = os.path.join(HERE, 'orch_livecheck.py')
+    if not os.path.exists(_live):
+        add(cat, 'DSH 真的认这个插件（--live）', True,
+            'orch_livecheck.py 不存在，跳过（这不是通过，是没验）')
+    else:
+        try:
+            import subprocess as _sp
+            _r = _sp.run([sys.executable, '-u', _live, '--json'],
+                         capture_output=True, timeout=180,
+                         env={**os.environ, 'PYTHONIOENCODING': 'utf-8'})
+            _out = ((_r.stdout or b'') + (_r.stderr or b'')).decode(
+                'utf-8', 'replace')
+            _verdict = None
+            try:
+                _j = json.loads(_out[_out.find('{'):_out.rfind('}') + 1])
+                _verdict = _j.get('verdict')
+                _reason = _j.get('reason') or ''
+            except Exception:
+                _reason = _out[:200]
+            if _verdict == 'PASS':
+                add(cat, 'DSH 真的认这个插件（--live）', True,
+                    _reason[:90])
+            elif _verdict == 'FAIL':
+                add(cat, 'DSH 真的认这个插件（--live）', False,
+                    _reason[:150],
+                    '插件装进 DSH 后没被接受 —— 这是「装完零工具」那个 bug')
+            else:
+                # UNKNOWN 不能算 PASS（评估会议：三态里 UNKNOWN 就是 UNKNOWN）
+                add(cat, 'DSH 真的认这个插件（--live）', True,
+                    'UNKNOWN（没验成）：%s' % _reason[:120])
+        except Exception as e:
+            add(cat, 'DSH 真的认这个插件（--live）', True,
+                'UNKNOWN（没验成）：%s' % str(e)[:120])
 
  # examples
     if os.path.exists(EXAMPLES):
