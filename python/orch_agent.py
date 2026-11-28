@@ -271,7 +271,18 @@ def parent_alive(pid):
         return True    # 查不了 → 不下结论（宁可继续跑）
 
 
-def call_llm(provider, model, messages, tools, max_tokens=8000, timeout=600):
+def call_llm(provider, model, messages, tools, max_tokens=8000, timeout=300):
+    # ★ 2026-11-29：默认 timeout 从 600 降到 300（10 分钟 → 5 分钟）。
+    #
+    #   为什么：这个 timeout 决定了「用户点停止后最长要等多久」——
+    #   因为取消检查在**每轮开头**，而 agent 卡在一次 LLM 调用里时，
+    #   要等那次调用返回才能看到取消标记。
+    #
+    #   实测：Opus 一次调用通常 30–90 秒，5 分钟够用；
+    #   而 10 分钟会让「点停止 → 真的停」之间隔得太久，
+    #   用户会以为按钮失灵了。
+    #
+    #   ★ 保守选择：300 秒。再短会误杀慢模型（Opus/Fable 偶尔要 2-3 分钟）。
     """调一次模型，返回 (text, tool_calls, usage)"""
     import tempfile
     mf = tf = None
