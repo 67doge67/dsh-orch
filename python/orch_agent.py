@@ -421,8 +421,24 @@ def run_command(cmd, cwd, env, timeout, on_shell=None):
     """
     import subprocess
     if _needs_shell(cmd):
+        # 2026-11-28：走 shell 的命令要留痕 —— 这是「可审计的任意命令」
+        # 和「不设防的任意命令」的区别。
+        audit_write('run_cmd_uses_shell', {
+            'cmd': cmd,
+            'cwd': cwd,
+            'reason': 'metacharacters_or_unparsable',
+        })
         if on_shell:
             on_shell(cmd)
+# 这里必须 shell=True：
+#   `_needs_shell(cmd)` 已经判过「这条命令里有元字符（|、>、&&、引号）或者
+#   用 shlex 拆不开」—— 那种命令用 shell=False 根本跑不了。
+#   能被 shlex 拆开的命令都走下面 shell=False 那条路（L430 起）。
+# ⚠ 风险已知：shell=True 下 cmd 里的内容由 shell 解释，
+#   所以白名单只比第一个词是不够的（`python -c "..."` 能绕过）。
+#   缓解：check_inline_code 拦 -c；审计记完整命令；README 写清边界。
+#   `# noqa: shell-true reason=metacharacters-only`
+
         p = subprocess.run(cmd, shell=True, capture_output=True,
                            cwd=cwd, env=env, timeout=timeout)
         return p.returncode, p.stdout or b'', p.stderr or b'', True
