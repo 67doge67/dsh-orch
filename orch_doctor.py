@@ -141,6 +141,24 @@ def _run_py_test(rel_path, label, cat, timeout=300, quick=False):
         add(cat, label, True, 'UNKNOWN（没验成）：%s' % str(e)[:110])
 
 
+def check_readme(quick=False):
+    """跑 tests/readme_check.py，验「README 里的声明和实际一致」。
+
+    ★ 为什么加这条（府主的原话）：
+        「上一次就是因为。我们实际有 11 个，但是 readme 里面只有 10 个。」
+      这不是一次性问题 —— 每次改代码（拆文件、加测试、改行数）
+      README 就可能悄悄过期，而且没人会去核对。
+
+    查什么：
+      · 「N 个工具」「N 个测试」「体检 N 项」「默认 N 个」→ 对实际
+      · README 提到的脚本文件存在吗
+      · README 提到的 --参数 有脚本收吗
+      · 「文件名 + N 行」对得上吗（跳过「原来是 N 行」这种历史说明）
+    """
+    _run_py_test('tests/readme_check.py', 'README 和实际一致', '文档一致',
+                 quick=quick)
+
+
 def check_verify_isolation(quick=False):
     """跑 tests/verify_isolation.py，验「验收器隔离」这个安全判定。
 
@@ -1280,6 +1298,7 @@ def main():
     check_judge_store(quick=a.quick)
     check_chain_judge(quick=a.quick)
     check_verify_isolation(quick=a.quick)
+    check_readme(quick=a.quick)
 
     if a.json:
         print(json.dumps(results, ensure_ascii=False, indent=2))

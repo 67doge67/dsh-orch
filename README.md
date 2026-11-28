@@ -1029,21 +1029,21 @@ lib/
   config.js         ~140 行  配置 / 路径解析 / 环境检查
   process.js        ~170 行  子进程执行 + 退出码收尾
   validate.js       ~100 行  参数校验（数值范围 / 文件存在 / argparse 劫持）
-  model.js          ~150 行  调 llm_chat.py / 拆 provider:model
+  model.js          ~110 行  调 llm_chat.py / 拆 provider:model
   tools/
     deliver.js      ~180 行  orch_deliver
     models.js       ~130 行  orch_models
     many.js         ~120 行  orch_many
     agent.js        ~110 行  orch_agent
     dispatch.js     ~110 行  orch_dispatch
-    check.js        ~100 行  orch_check / orch_pipeline
+    check.js        ~115 行  orch_check / orch_pipeline
     review.js        ~90 行  orch_review
     vision.js        ~80 行  orch_vision
     gate.js          ~80 行  orch_gate
     route.js         ~70 行  orch_route
 ```
 
-**为什么拆**：原来 `index.js` 1545 行，改一个工具要在里面翻 1000 行。
+**为什么拆**：`index.js` 原来是 1545 行，现在是 251 行 —— 之前改一个工具要在里面翻 1000 行。
 拆的方法是「只搬代码不改行为」，每拆一块都跑 `--live` 对比工具列表
 （`orch_livecheck.py` 真起一次 DSH，看它认不认这个插件）。
 
@@ -1057,7 +1057,8 @@ python/
   orch_agent.py   ~1250 行  agent 循环（1170 行时 exec_tool 拆成 5 个函数）
   orch_judge.py   ~1010 行  主持模型判断 + 沉淀库 + 四指标
   orch_chain.py    ~720 行  事件链（repo → route → agent → check → retry → review）
-  orch_panel.py   ~1610 行  本地面板（前 1000 行是内嵌 HTML）
+  orch_panel.py    ~670 行  本地面板的后端逻辑
+  panel_page.py    ~975 行  面板的整页 HTML（拆出去的）
   其余            各 300-740 行（models / probe / vision / gate / config / ...）
 ```
 
