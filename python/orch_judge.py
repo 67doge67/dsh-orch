@@ -319,16 +319,37 @@ def call_judge_model(task, signals, rule_plan, judge_model, timeout=120):
     # JUDGE-PROMPT.md 里的 JSON 示例有 {"signal": ...}，
     # .format() 会把它当占位符，抛 KeyError('"signal"')。
     # 改成「岗位提示词 + 具体情况」两段拼接。
-    _payload = json.dumps({
-        'task': task,
-        'workdir_signals': signals,
-        'rule_already_decided': rule_plan,
-        'you_are': judge_model,
-    }, ensure_ascii=False, indent=2)
+    # 2026-11-28 改：payload 用纯文本而不是 ```json 代码块
+    #
+    # 为什么（实测发现）：
+    #   弱模型（glm-4-flash）看到 ```json 以为「要输出代码块」，
+    #   不会答时就吐一个空的 ```。三个例子外的场景全这么挂的。
+    #   改成纯文本后不引导它输出代码块 —— 它的输出只有一句话。
+    _lines = ['任务：' + task]
+    _sig = signals or {}
+    if _sig.get('file_exts'):
+        _lines.append('目录里的文件类型：' + ', '.join(_sig['file_exts'][:8]))
+    if _sig.get('workdir_size'):
+        _lines.append('文件数：%d' % _sig['workdir_size'])
+    _lines.append('有没有测试命令：' + ('有' if _sig.get('has_test_cmd') else '没有'))
+    if _sig.get('task_class_hint'):
+        _lines.append('规则判出的类别：%s' % _sig['task_class_hint'])
+    if _sig.get('user_keywords'):
+        _kws = []
+        for k in _sig['user_keywords']:
+            if isinstance(k, dict):
+                _kws += (k.get('hits') or [])
+        if _kws:
+            _lines.append('用户提到的关键词：' + ', '.join(_kws[:6]))
+    _cov = (rule_plan or {}).get('rule_coverage')
+    if _cov:
+        _lines.append('规则覆盖程度：%s' % _cov)
+
     prompt = (
         JUDGE_PROMPT
-        + '\n\n---\n\n## 这次的具体情况（按上面的岗位规则判断）\n\n'
-        + '```json\n' + _payload + '\n```\n'
+        + chr(10) + chr(10) + '---' + chr(10) + chr(10)
+        + '## 这次的具体情况（按上面的规则判断，直接回答一行）' + chr(10) + chr(10)
+        + chr(10).join(_lines) + chr(10)
     )
 
     prov, _, mdl = judge_model.partition(':')
