@@ -128,6 +128,8 @@ def check():
         'calc.py', 'evil.py', 'script.py', 'test_calc.py', 'test_x.py',
         'verify.py', 'verify_calc.py', 'verify_x.py', 'add.py',
         'test.mjs', 'x.mjs', 'x.py', 'a.py', 'b.py', 'y.py',
+        # 2026-11-28 加：orch_verify_selfcheck 的例子里用 v.py 当验收器名
+        'v.py', 'bad.py', 'answer.txt',
         'llm_chat.py', 'verify_out.py', 'verify_in.py', 'hi.py',
     }
     missing = []
