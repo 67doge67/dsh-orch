@@ -414,11 +414,35 @@ def run_chain(task, workdir, verify_spec=None,
               explicit_model=None, task_type='code_write', difficulty='medium',
               max_seconds=900, allow='python',
               fallback_model=None, fallback_max_seconds=0, max_attempts=2,
-              verify_timeout=300, context_mode='fresh',
+              verify_timeout=300, context_mode=None,
               force_real_repo=False, review=False, review_model=None):
     """跑整条链。返回评估会议定的结构（含 chain 数组）。"""
     chain = []
     started = time.time()
+
+    # ★ 2026-11-28 修（真实使用抓到的 bug，不是评审说的）
+    #
+    # 实测对比（同一个 WPS 自启任务，deepseek-chat）：
+    #   --context-mode fresh     → 40 轮，卡在「反复读同一个测试文件 78 次」，
+    #                              零文件产出，被截断失败
+    #   --context-mode continue  → **6 轮，17.3 秒，写出 9843 字节，verified_pass**
+    #
+    # 根因：三处默认值不一致
+    #   orch_config.context_mode()  默认 'continue'   ← 配置文件/面板说的是 continue
+    #   orch_deliver.py / orch_agent.py  从配置读     ✓ 一致
+    #   orch_chain.py 这边却**写死 'fresh'**          ✗ 不一致
+    #   → 通过 DSH 工具调用（走 orch_deliver）是对的，
+    #     只有直接跑 orch_chain.py 命令行时才卡死。
+    #
+    # 为什么 fresh 会卡：fresh 每轮重建上下文，模型读到的文件内容下一轮就没了，
+    # 它只能重读。对「写代码」这类需要记住上一轮动作的任务，continue 才是对的。
+    # （fresh 适合「办事」—— 一轮一个独立动作，省 token。）
+    if context_mode is None:
+        try:
+            import orch_config as _oc
+            context_mode = _oc.context_mode()
+        except Exception:
+            context_mode = 'continue'
 
     # ⓠ 真项目检查
     rc = step_check_repo(workdir, force_real_repo)
@@ -684,7 +708,12 @@ def main():
     ap.add_argument('--fallback-max-seconds', type=int, default=0,
                     help='升级轮预算。0 = 自动（没跑完给 2 倍，写错了给一样）')
     ap.add_argument('--max-attempts', type=int, default=2)
-    ap.add_argument('--context-mode', default='fresh', choices=['fresh', 'continue'])
+    ap.add_argument('--context-mode', default=None,
+                    choices=['fresh', 'continue'],
+                    help='fresh=每轮重建上下文（省 token，适合办事，'
+                         '但会忘掉上一轮读过的内容）；'
+                         'continue=累积历史（适合写代码/迭代）。'
+                         '不写就读 orch-config.json 的 defaults.contextMode（默认 continue）')
     ap.add_argument('--force-real-repo', action='store_true',
                     help='允许在看起来是真项目的目录里跑')
     ap.add_argument('--review', action='store_true',
