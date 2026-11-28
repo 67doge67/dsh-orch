@@ -227,7 +227,26 @@ def rules_to_plan(signals):
 # 问模型（只补规则给不了的部分）
 # ============================================================
 
-JUDGE_PROMPT = """你是一个任务调度判断器。给你任务信息和规则已经判出的部分，你只补规则判不了的。
+def _load_prompt_file(name, fallback):
+    """优先从同目录的 md 文件读岗位提示词；文件不在就用内嵌兜底。
+
+    为什么这样（2026-11-28）：
+        GATEKEEPER-PROMPT.md 是「评审员这个岗位的全部定义」，
+        改成文件后可以直接编辑不用改代码。
+        judge 也照这个方式做 —— 文件优先，代码兜底。
+    """
+    try:
+        p = os.path.join(HERE, name)
+        if os.path.exists(p):
+            txt = io.open(p, encoding='utf-8').read().strip()
+            if txt:
+                return txt
+    except Exception:
+        pass
+    return fallback
+
+
+JUDGE_PROMPT_FALLBACK = """你是一个任务调度判断器。给你任务信息和规则已经判出的部分，你只补规则判不了的。
 
 【规则已经判出的（不要重复）】
 {rule_plan}
@@ -249,19 +268,22 @@ JUDGE_PROMPT = """你是一个任务调度判断器。给你任务信息和规�
    如果没法自动化验收，就填 null（不要硬编一个假的）。
 
 【输出格式（严格 JSON，不要别的文字）】
-{{
+{
   "should_split": false,
   "tasks": [
-    {{"task": "子任务的描述（不拆就原样返回）",
+    {"task": "子任务的描述（不拆就原样返回）",
       "verify": "[\"python\",\"...\"] 或 null",
-      "confidence": "high|medium|low"}}
+      "confidence": "high|medium|low"}
   ],
   "evidence": [
-    {{"signal": "你依据的信号名", "value": "值", "reason": "为什么"}}
+    {"signal": "你依据的信号名", "value": "值", "reason": "为什么"}
   ],
   "why_not_self": "为什么不把这个任务派给『{judge_model}』自己（要有实质理由，不能敷衍）"
-}}
+}
 """
+
+# 文件优先（JUDGE-PROMPT.md 在 python/ 目录里）
+JUDGE_PROMPT = _load_prompt_file('JUDGE-PROMPT.md', JUDGE_PROMPT_FALLBACK)
 
 
 def call_judge_model(task, signals, rule_plan, judge_model, timeout=120):
@@ -274,11 +296,20 @@ def call_judge_model(task, signals, rule_plan, judge_model, timeout=120):
     if not os.path.exists(llm):
         return False, None, 'llm_chat.py 不存在'
 
-    prompt = JUDGE_PROMPT.format(
-        rule_plan=json.dumps(rule_plan, ensure_ascii=False, indent=2),
-        task=task,
-        signals=json.dumps(signals, ensure_ascii=False, indent=2),
-        judge_model=judge_model,
+    # 2026-11-28 修：不能用 .format() ——
+    # JUDGE-PROMPT.md 里的 JSON 示例有 {"signal": ...}，
+    # .format() 会把它当占位符，抛 KeyError('"signal"')。
+    # 改成「岗位提示词 + 具体情况」两段拼接。
+    _payload = json.dumps({
+        'task': task,
+        'workdir_signals': signals,
+        'rule_already_decided': rule_plan,
+        'you_are': judge_model,
+    }, ensure_ascii=False, indent=2)
+    prompt = (
+        JUDGE_PROMPT
+        + '\n\n---\n\n## 这次的具体情况（按上面的岗位规则判断）\n\n'
+        + '```json\n' + _payload + '\n```\n'
     )
 
     prov, _, mdl = judge_model.partition(':')
