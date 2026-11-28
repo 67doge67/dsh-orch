@@ -237,6 +237,51 @@ def pid_alive(pid):
         return True
 
 
+def count_unseen_done():
+    """有多少个任务「完成了但用户还没看过」。
+
+    ★ 用途（2026-11-29，府主的设计）：
+      FAB 上那个小点点，现在只在「有任务在跑」时变蓝。
+      府主说：**有任务完成时应该变橙色，直到用户检查过才恢复。**
+      这个函数就是给 /ping 用的 —— 它数「该变橙色的有几个」。
+
+    ★ 为什么不用 seen 字段、而是用「finished_recent 里 at > last_seen_at」：
+      不用改 finish() 的写入逻辑，也不会和历史数据打架。
+      last_seen_at 存在状态文件里，用户「检查」时更新它。
+    """
+    d = _read()
+    last = d.get('last_seen_at') or ''
+    n = 0
+    for t in (d.get('finished_recent') or []):
+        ended = t.get('ended') or ''
+        if not ended:
+            continue
+        # ended 是 'YYYY-MM-DDTHH:MM:SS'，字符串比较即可
+        if ended > last:
+            n += 1
+    return n
+
+
+def mark_all_seen():
+    """用户检查过了 —— 把 last_seen_at 推到最新。
+
+    ★ 语义：不是「清空记录」，是「下次不再提醒这些」。
+      finished_recent 里的记录**永远保留**（那是历史，不该丢）。
+    """
+    import datetime as _dt
+    with _file_lock():
+        d = _read()
+        cur = d.get('last_seen_at') or ''
+        for t in (d.get('finished_recent') or []):
+            ended = t.get('ended') or ''
+            if ended > cur:
+                cur = ended
+        d['last_seen_at'] = cur or _dt.datetime.now().strftime(
+            '%Y-%m-%dT%H:%M:%S')
+        _write(d)
+    return True
+
+
 def cleanup_abandoned(max_age_seconds=0, true_grace=60):
     """把「进程已经不在」的在跑任务标成 abandoned。
 

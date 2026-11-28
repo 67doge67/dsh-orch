@@ -775,6 +775,41 @@ class Handler(BaseHTTPRequestHandler):
         # 所以给一个「只要能连通就回 200」的端点。它**故意不含任何数据**，
         # 只回 {ok, port}，所以不需要 token（没有信息可泄露）。
         # ===================================================================
+        # ★ 2026-11-29（府主的设计）：用户「检查过了」→ 熄灭橙色小点点
+        #
+        # ★ 为什么**故意免 token**（和 /ping 一样）：
+        #   这个请求来自 **DSH 页面里的 FAB**，而 token 是服务端嵌进
+        #   panel_page.py 的 HTML 里的 —— 只有 iframe 里的页面拿得到，
+        #   外层 FAB 拿不到（client.js 里那段注释写清了）。
+        #
+        #   安全评估：这个端点只做一件事 —— 「把已读时间推到最新」。
+        #   · 不返回任何数据（只回 ok）
+        #   · 不泄露配置、不泄露任务内容
+        #   · 最坏情况：恶意网页让橙色熄灭（烦人，但无信息损失）
+        #   → 和 /ping 同级，可以免 token。
+        if self.path.split('?')[0] == '/api/status/seen':
+            try:
+                import orch_status as _os3
+                _os3.mark_all_seen()
+                _body_s = json.dumps(
+                    {'ok': True, 'msg': '已标记为看过'},
+                    ensure_ascii=False).encode('utf-8')
+                _code = 200
+            except Exception as e:
+                _body_s = json.dumps(
+                    {'ok': False, 'msg': str(e)[:120]},
+                    ensure_ascii=False).encode('utf-8')
+                _code = 500
+            self.send_response(_code)
+            self.send_header('Content-Type',
+                             'application/json; charset=utf-8')
+            self.send_header('Content-Length', str(len(_body_s)))
+            self.send_header('Cache-Control', 'no-store')
+            for _k, _v in self._cors_headers():
+                self.send_header(_k, _v)
+            self.end_headers()
+            self.wfile.write(_body_s)
+            return
         if self.path.split('?')[0] == '/ping':
             # ★ 2026-11-28 加 running：让**外层的 FAB 徽标**能显示状态。
             #
@@ -810,9 +845,21 @@ class Handler(BaseHTTPRequestHandler):
                         and v.get('status') in ('running', 'pending'))
                 except Exception:
                     _running = 0
+                # ★ 2026-11-29（府主的设计）：
+                #   「有任务完成，只要有一个完成，小点点就变成橙色。
+                #    直到被用户检查之后，才变回正在跑 / 待机的颜色。」
+                #
+                #   unseen_done = 「完成了但用户还没看过的」数量。
+                #   FAB 拿到它 > 0 就把小点点染成橙色。
+                _unseen = 0
+                try:
+                    import orch_status as _os2
+                    _unseen = _os2.count_unseen_done()
+                except Exception:
+                    _unseen = 0
                 _body = json.dumps(
                     {'ok': True, 'port': self.server.server_address[1],
-                     'running': _running},
+                     'running': _running, 'unseen_done': _unseen},
                     ensure_ascii=False).encode('utf-8')
             except Exception:
                 _body = b'{"ok": true}'

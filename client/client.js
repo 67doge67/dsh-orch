@@ -138,6 +138,17 @@ async function discoverPanelUrl() {
  #${FAB_ID} .n {
           font-size: 11px; color: #6b6480;
         }
+        /* ★ 2026-11-29（府主的设计）：
+           有任务完成、但用户还没看过 → 小点点变橙色 + 慢闪。
+           直到用户打开抽屉（算「检查过了」）才熄灭。
+           为什么不做成「变绿/变红」：橙是「要你注意但不紧急」的通用语义，
+           绿容易被误读成「一切正常」。 */
+#${FAB_ID}.done .dot {
+          background: #f59e0b;
+          box-shadow: 0 0 8px #f59e0b;
+          animation: orchPulse 2.4s ease-in-out infinite;
+        }
+#${FAB_ID}.done .n { color: #f59e0b; }
         @keyframes orchPulse {
           0%,100% { opacity: 1 } 50% { opacity: .35 }
         }
@@ -326,6 +337,33 @@ async function discoverPanelUrl() {
         return f
       }
 
+      // ★ 2026-11-29（府主的设计）：把「已完成未看」标记清掉。
+      //   调用时机：用户打开抽屉（= 他看到了）。
+      async function markSeen() {
+        try {
+          const u = await discoverPanelUrl()
+          if (!u) return
+          // ★ 用 GET 而不是 POST —— 两个原因：
+          //   ① 这个端点**故意免 token**（FAB 在 iframe 外面，拿不到 token）
+          //   ② 免 token 的分支在 do_GET 里（和 /ping 一起）；
+          //      do_POST 第一行就查 token，走 POST 必然 401（实测过）
+          //
+          //   它「有副作用」用 GET 不严格 RESTful，但：
+          //   没有请求体、没有敏感数据、只改一个时间戳 —— 可以接受。
+          await fetch(u + 'api/status/seen', { cache: 'no-store' })
+          // 立刻把橙色熄掉，不等下一次 refreshBadge（5 秒太久了，用户会以为没生效）
+          if (fab) {
+            fab.classList.remove('done')
+            const el = fab.querySelector('.n')
+            if (el) el.textContent = ''
+          }
+          setTimeout(refreshBadge, 300)
+        } catch (e) {
+          // 失败不致命（只是橙色没熄），但要说一声
+          console.warn('[orch] 标记已读失败：', e)
+        }
+      }
+
       function fabBadge(online) {
         if (!fab) return
         fab.dataset.online = online ? '1' : '0'
@@ -358,6 +396,10 @@ async function discoverPanelUrl() {
       function toggleDrawer(open) {
         const d = buildDrawer()
         const want = (typeof open === 'boolean') ? open : !drawerOpen
+        // ★ 2026-11-29（府主的设计）：打开抽屉 = 「我检查过了」→ 熄灭橙色。
+        //   放在**打开**时而不是关闭时：用户打开就是为了看结果，
+        //   一打开就该算「看过了」，不用等他关掉。
+        if (want) markSeen()
         drawerOpen = want
         if (want) {
  // 抽屉第一次打开、或者上次失败了，就重建 iframe
@@ -389,6 +431,7 @@ async function discoverPanelUrl() {
   if (!u) {
     fab.dataset.online = '0'
     fab.classList.remove('live')
+    fab.classList.remove('done')
     fab.title = '编排面板（服务没起来）'
     return
   }
@@ -397,16 +440,29 @@ async function discoverPanelUrl() {
     if (!r.ok) throw new Error('HTTP ' + r.status)
     const d = await r.json()
     const n = Number(d && d.running) || 0
+    // ★ 2026-11-29（府主的设计）：「有任务完成、但用户还没看过」的数量。
+    //   优先级：**未看过的完成 > 正在跑 > 待机**
+    //   因为「有东西完成了」更需要你知道，而「在跑」是个持续状态。
+    const unseen = Number(d && d.unseen_done) || 0
     fab.dataset.online = '1'
-    if (n > 0) {
+    const el = fab.querySelector('.n')
+    if (unseen > 0) {
+      // 橙色：有结果等着你看
+      fab.classList.remove('live')
+      fab.classList.add('done')
+      fab.title = '编排面板（' + unseen + ' 个任务已完成，点开看看）'
+      if (el) el.textContent = String(unseen)
+    } else if (n > 0) {
+      // 蓝色脉冲：正在跑
+      fab.classList.remove('done')
       fab.classList.add('live')
       fab.title = '编排面板（' + n + ' 个任务在跑）'
-      const el = fab.querySelector('.n')
       if (el) el.textContent = String(n)
     } else {
+      // 灰色：待机
       fab.classList.remove('live')
+      fab.classList.remove('done')
       fab.title = '编排面板（在线，没有任务在跑）'
-      const el = fab.querySelector('.n')
       if (el) el.textContent = ''
     }
   } catch (e) {
