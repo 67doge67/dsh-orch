@@ -224,8 +224,23 @@ def check():
             'python orch_doctor.py --list --json')
     else:
         lo, hi = n_catalog, n_catalog * 3
+        # ★ 2026-11-29（README 拆分后）：也要扫 docs/*.md
+        #   因为内容已经按章节拆开了 —— 「体检 47 项」可能在 docs/dev.md 里。
+        #   只扫 README 会误报「README 里没写体检项数」。
+        _all_lines = list(lines)
+        _docs = os.path.join(PKG, 'docs')
+        if os.path.isdir(_docs):
+            for _f in sorted(os.listdir(_docs)):
+                if _f.endswith('.md'):
+                    try:
+                        _t = io.open(os.path.join(_docs, _f),
+                                     encoding='utf-8').read()
+                        _all_lines.extend(['[%s] %s' % (_f, x)
+                                           for x in _t.split('\n')])
+                    except Exception:
+                        pass
         stated6 = []
-        for i, l in enumerate(lines, 1):
+        for i, l in enumerate(_all_lines, 1):
             # 历史说明（「原来体检是 30 项」）不算当前声明 —— 和 ⑥ 同一个规矩
             if re.search(r'原来|之前|原先|曾经', l):
                 continue
