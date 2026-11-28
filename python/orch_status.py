@@ -175,6 +175,44 @@ def _write(d):
         return False
 
 
+def process_create_time(pid):
+    """拿进程的创建时间（Unix 时间戳）。拿不到返回 None。
+
+    ★ 为什么需要它（SOL 指出的「防 PID 复用」）：
+      PID 会被复用 —— 老进程退出后，系统可能把同一个号分配给新进程。
+      这时 `pid_alive(pid)` 返回 True，但那个进程**已经不是原来那个了**。
+      结果：一个早就死掉的任务，因为「pid 恰好被复用」而**永远不被清理**。
+
+      判据：begin() 时记下 (pid, create_time)，清理时比对 ——
+      现在这个 pid 的 create_time 和记录的不一致 → PID 被复用了 → 判僵尸。
+    """
+    if os.name != 'nt':
+        return None      # 非 Windows 先不做（Linux 要读 /proc/<pid>/stat）
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    try:
+        import ctypes
+        h = ctypes.windll.kernel32.OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not h:
+            return None
+        try:
+            creation = ctypes.c_ulonglong()
+            exit_t = ctypes.c_ulonglong()
+            kernel = ctypes.c_ulonglong()
+            user = ctypes.c_ulonglong()
+            ok = ctypes.windll.kernel32.GetProcessTimes(
+                h, ctypes.byref(creation), ctypes.byref(exit_t),
+                ctypes.byref(kernel), ctypes.byref(user))
+            if not ok:
+                return None
+            # FILETIME：100ns 单位，从 1601-01-01 起 → 转 Unix 时间戳
+            return creation.value / 10_000_000.0 - 11644473600.0
+        finally:
+            ctypes.windll.kernel32.CloseHandle(h)
+    except Exception:
+        return None
+
+
 def pid_alive(pid):
     """这个 PID 还活着吗。查不了返回 True（宁可保守，别乱清）。"""
     if not pid or pid <= 0:
@@ -247,7 +285,18 @@ def cleanup_abandoned(max_age_seconds=0, true_grace=60):
             if not pid:
                 continue          # 老任务，没记 pid → 不动
             if pid_alive(pid):
-                continue          # 还活着 → 不动
+                # ★ 防 PID 复用（SOL 指出的）：pid 活着，但可能已经是**另一个**进程了。
+                #   比对创建时间：记录的和现在的差超过 2 秒 → 不是同一个进程
+                _rec = t.get('pid_created')
+                if _rec:
+                    _now_ct = process_create_time(pid)
+                    if _now_ct is not None and abs(_now_ct - _rec) > 2.0:
+                        # PID 被复用 → 原来那个进程早就没了 → 继续往下判僵尸
+                        pass
+                    else:
+                        continue      # 确实是同一个进程，还在跑 → 不动
+                else:
+                    continue          # 没记创建时间（老任务）→ 保守不动
 
             # ★★ 2026-11-29 修（async 模式实测暴露的竞态）：
             #
@@ -343,6 +392,8 @@ def begin(kind, model, task, workdir='', provider='', mode='sync'):
             # ★ 2026-11-29：记下发起进程的 pid ——
             #   重启后 cleanup_abandoned() 靠它判断「这个任务还有人管吗」。
             'pid': os.getpid(),
+            # ★ 防 PID 复用：记下发起进程的创建时间
+            'pid_created': process_create_time(os.getpid()),
             'started': _now(),
             'ended': None,
             'progress': {'round': 0, 'verify': 'pending'},
