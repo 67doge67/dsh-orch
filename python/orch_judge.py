@@ -677,10 +677,12 @@ def judge_accuracy():
         return {'total': 0, 'with_outcome': 0}
 
     rows = []
+    total_lines = 0        # 2026-11-28 修：原来在最后又 open 一次算 total
     for line in io.open(p, encoding='utf-8', errors='ignore'):
         line = line.strip()
         if not line:
             continue
+        total_lines += 1
         try:
             r = json.loads(line)
         except Exception:
@@ -750,7 +752,7 @@ def judge_accuracy():
                     for s, d in by_source.items()}
 
     return {
-        'total': sum(1 for _ in io.open(p, encoding='utf-8', errors='ignore')),
+        'total': total_lines,          # 第一次读时数的，不再二次 open
         'with_outcome': len(rows),
         'by_confidence': conf_stats,
         'confidence_is_meaningful': conf_works,
