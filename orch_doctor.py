@@ -910,6 +910,42 @@ def check_required_slots():
             '%s 填了但当前没有代码读它们（不影响功能）'
             % ', '.join(used_unused))
 
+
+
+# ============================================================
+# 13. 判断类槽位有没有配弱模型（2026-11-28 实测）
+# ============================================================
+def check_judge_slot_quality():
+    """gatekeeper 槽位不该配弱模型（flash / turbo / mini / 8b）。
+
+    为什么（实测数据，见 README「每个槽位对模型能力的要求」）：
+        同一份 JUDGE-PROMPT.md，
+        deepseek-chat 4/4 正确 / qwen-max 4/4 正确 / glm-4-flash 1/4
+        glm-4-flash 的错误模式固定：不判「缺信息」，一律放行。
+
+    规范能让弱模型「格式对」，但提升不了「判断力」—— 这是两件事。
+    """
+    cat = '槽位'
+    try:
+        sys.path.insert(0, PY_DIR)
+        import orch_config as _oc
+        import orch_judge as _jg
+        slots = (_oc.load() or {}).get('slots') or {}
+    except Exception as e:
+        add(cat, '能查判断槽位质量', False, str(e)[:80])
+        return
+
+    # 只查 gatekeeper（judge 是自动选的，pick_judge_model 已经排除了弱模型）
+    gk = (slots.get('gatekeeper') or {}).get('model') or ''
+    if not gk:
+        add(cat, 'gatekeeper 没配弱模型', True, '（还没配，跳过）')
+        return
+
+    weak = _jg.is_weak_model(gk)
+    add(cat, 'gatekeeper 没配弱模型', not weak,
+        '实测：弱模型判「缺信息」会判错（glm-4-flash 1/4 正确）',
+        '换成 deepseek-chat / qwen-max 这一档' if weak else '')
+
 def main():
     # 在跑任何检查之前，记下「配置在不在」（因为后面的检查会自动创建它）
     global _STARTUP_HAS_CONFIG
@@ -945,6 +981,7 @@ def main():
     check_hygiene()
     check_counts_docs()
     check_required_slots()
+    check_judge_slot_quality()
 
     if a.json:
         print(json.dumps(results, ensure_ascii=False, indent=2))

@@ -76,11 +76,25 @@ import orch_signals                 # noqa: E402
 # 所以：qwen 优先，deepseek-reasoner 排后面（只在别的都不行时试）。
 # 注意：「配了 key」≠「能用」—— 这是今天学到的。
 JUDGE_MODEL_CANDIDATES = (
-    'qwen:qwen-max',                # 实测能出严格 JSON
+    'qwen:qwen-max',                # 实测 4/4 正确
     'glm:glm-4-plus',
-    'deepseek:deepseek-chat',       # 兜底（可能和执行模型相同，note 里会标）
+    'deepseek:deepseek-chat',       # 实测 4/4 正确（但可能和执行模型相同）
     'kimi:moonshot-v1-8k',
 )
+
+# 明确排除的弱模型档（2026-11-28 实测，见 README「每个槽位对模型能力的要求」）
+#
+# 实测数据：同一份 JUDGE-PROMPT.md，
+#   deepseek-chat 4/4 正确 / qwen-max 4/4 正确 / glm-4-flash 1/4
+# glm-4-flash 的错误模式固定：不判「缺信息」，一律放行。
+# 规范能让它「格式对」，但提升不了「判断力」。
+JUDGE_WEAK_PATTERNS = ('flash', 'turbo', 'mini', '-8b', ':8b', 'tiny', 'lite')
+
+
+def is_weak_model(name):
+    """判断一个模型名是不是弱模型档（不该用来做判断）。"""
+    n = (name or '').lower()
+    return any(p in n for p in JUDGE_WEAK_PATTERNS)
 
 
 def _providers_with_key():
@@ -133,6 +147,8 @@ def pick_judge_model(executor_model):
         base = c.split(':')[-1]
         if prov not in have:
             continue
+        if is_weak_model(c):
+            continue        # 弱模型不配做判断（实测 1/4 正确）
         if base != exec_base:
             note = ('与执行模型（%s）不同' % (executor_model or '?'))
             if prov == exec_prov:
