@@ -239,6 +239,17 @@ PAGE = r'''<!DOCTYPE html>
     <div id="running"></div>
     <h2>最近完成 <span id="nfin" style="color:var(--dim)"></span></h2>
     <div id="finished"></div>
+
+    <!-- ★ 2026-11-29：异步派出的任务单独一块（府主的要求）
+         它们意味着「主对话没在等它」，和「正在跑」语义不同。
+         没有异步任务时整块隐藏。 -->
+    <div id="async-running" style="display:none">
+      <h2 style="color:#60a5fa">异步派出的 <span id="nasync"
+          style="color:#60a5fa"></span>
+        <span style="font-size:12px;color:#5a6273;font-weight:400">
+          主对话没在等它们 —— 完成后看 conclusion</span></h2>
+      <div id="async-list"></div>
+    </div>
   </div>
 
   <!-- ===== 模型页 ===== -->
@@ -463,10 +474,30 @@ async function tick(){
     document.getElementById('updated').textContent = (d.updated||'—').replace('T',' ');
     const tasks = d.tasks||{};
     const list = Object.values(tasks);
-    document.getElementById('nrun').textContent = list.length?`(${list.length})`:'';
-    document.getElementById('running').innerHTML = list.length
-      ? list.map(t=>card(t,true)).join('')
+    // ★ 2026-11-29（府主的要求 + SOL 步骤 5）：
+    //   异步任务**不该混在「正在跑」里** —— 因为它们意味着
+    //   「主对话没在等它」，语义完全不同。
+    //   分开显示：sync 的进「正在跑」，async 的进「异步派出的」。
+    const syncList = list.filter(t => (t.mode||'sync') !== 'async');
+    const asyncList = list.filter(t => (t.mode||'sync') === 'async');
+    document.getElementById('nrun').textContent =
+      syncList.length?`(${syncList.length})`:'';
+    document.getElementById('running').innerHTML = syncList.length
+      ? syncList.map(t=>card(t,true)).join('')
       : '<div class="empty">现在没有在跑的任务</div>';
+
+    // 异步区：没有异步任务就整块隐藏
+    const abox = document.getElementById('async-running');
+    if (abox) {
+      if (asyncList.length) {
+        abox.style.display = '';
+        document.getElementById('nasync').textContent = `(${asyncList.length})`;
+        document.getElementById('async-list').innerHTML =
+          asyncList.map(t=>card(t,true)).join('');
+      } else {
+        abox.style.display = 'none';
+      }
+    }
     const fin = (d.finished_recent||[]).slice(0,12);
     document.getElementById('nfin').textContent = fin.length?`(${fin.length})`:'';
     document.getElementById('finished').innerHTML = fin.length
