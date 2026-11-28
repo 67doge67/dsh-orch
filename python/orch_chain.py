@@ -59,6 +59,14 @@ import orch_config as _cfg                       # noqa: E402
 import orch_route                                # noqa: E402
 import orch_deliver as _deliver                  # noqa: E402
 
+def _safe_slot(name):
+    """安全取槽位（不抛异常）。2026-11-28 加 —— step_route 要用它区分「没配」和「配错」。"""
+    try:
+        return _cfg.slot(name)
+    except Exception:
+        return None
+
+
 
 # ============================================================
 # 从 orch_deliver 借来的常量（保持一致）
@@ -128,9 +136,26 @@ def step_route(task, difficulty='medium', explicit_model=None,
 
     model = rec.get('recommended')
     if not model:
-        return {'step': 'route', 'ok': False,
-                'error': (rec.get('reason') or 'route 没推荐出模型')
-                         + '\n  → 可以显式给 --model，或 --task-type 换分类'}
+        # 区分两种「没模型」的情况（2026-11-28，用户提的）：
+        #   ① 槽位空 + 路由表空 = 用户还没配 → 这不是错误，是「该自己跑」
+        #   ② 配了但推荐不出来 = 配置有问题 → 是错误
+        no_slot = not _safe_slot('executor')
+        no_routing = not (rec.get('reason') or '').startswith('route:')
+
+        return {
+            'step': 'route', 'ok': False,
+            'kind': 'no_outsourcer' if no_slot else 'route_failed',
+            'error': (rec.get('reason') or 'route 没推荐出模型'),
+            'hint': ('没有可用的外包模型（槽位空 + 路由表空）。\n'
+                     '  → 主模型可以自己用 read/write/edit 干活，'
+                     '然后用 bash 跑验收命令。\n'
+                     '  → 但结果可信度是 self_checked，不是 verified_pass'
+                     '（自己检查自己）。\n'
+                     '  → 要恢复外包：python orch_setup.py --fill'
+                     if no_slot else
+                     '路由表里没有适合的模型。试试 --model 显式指定，'
+                     '或 --task-type 换分类。'),
+        }
 
     return {'step': 'route', 'ok': True, 'model': model,
             'source': 'route:%s/%s' % (task_type, difficulty),
@@ -346,6 +371,19 @@ def run_chain(task, workdir, verify_spec=None,
     r = step_route(task, difficulty, explicit_model, task_type)
     chain.append(r)
     if not r.get('ok'):
+        # 「没配外包」不是错误，是一个明确的状态（2026-11-28）
+        if r.get('kind') == 'no_outsourcer':
+            return {
+                'status': 'no_outsourcer',
+                'chain': chain,
+                'verdict': ('没有可用的外包模型（槽位空 + 路由表空）。\n'
+                            '建议：主模型直接用 read/write/edit 自己干活，'
+                            '然后用 bash 跑验收。\n'
+                            '结果可信度标 self_checked（不是 verified_pass —— '
+                            '自己检查自己）。'),
+                'hint_for_main_model': r.get('hint'),
+                'reliability': 'self_checked',
+            }
         return {'status': 'error', 'chain': chain,
                 'verdict': '选模型就失败了：%s' % r.get('error', '')}
 
@@ -531,6 +569,8 @@ def main():
         return 1
     if st == 'unverified':
         return 3
+    if st == 'no_outsourcer':
+        return 4        # 不是错误，是「该自己跑」的信号（2026-11-28）
     return 2
 
 
