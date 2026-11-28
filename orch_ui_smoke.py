@@ -260,6 +260,51 @@ def check_http():
             return home
         add('面板能起来', True, '127.0.0.1:%d' % port)
 
+        # ---- ★ 页签结构检查（2026-11-28 加）----
+        #
+        # 为什么加这条（一次真实事故）：
+        #   我给面板加「设置」页签时，按行插入按钮，
+        #   但 `data-tab="usage"` 那个按钮的 title 在**下一行** ——
+        #   于是新按钮被插进了 usage 按钮的**中间**：
+        #       <button data-tab="usage"
+        #         <button data-tab="settings" title="...">设置</button>
+        #         title="看 token...">用量</button>
+        #   结果：页签只有 4 个，「用量」不见了，「设置」继承了 usage 的 data-tab。
+        #   **HTTP 全通、API 全对，但界面是坏的。**
+        #
+        #   UI 冒烟原来只测 API，测不到 HTML 结构 —— 这条补上。
+        import re as _re
+        try:
+            op2 = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}))
+            with op2.open('http://127.0.0.1:%d/' % port, timeout=5) as _r:
+                _html = _r.read().decode('utf-8', 'replace')
+            _tabs = _re.findall(
+                r'data-tab="(\w+)"[\s\S]{0,200}?>([^<]+)</button>', _html)
+            _names = [t[0] for t in _tabs]
+            # 期望的 5 个页签（顺序也对）
+            _EXPECT = ['status', 'models', 'slots', 'usage', 'settings']
+            _miss = [x for x in _EXPECT if x not in _names]
+            add('页签结构完整（5 个，含 usage 和 settings）',
+                not _miss,
+                ('缺：%s' % ', '.join(_miss)) if _miss
+                else ', '.join('%s(%s)' % (t[1].strip(), t[0])
+                               for t in _tabs),
+                '页签按钮的 data-tab 属性被覆盖 / 按钮没闭合 / '
+                '插入位置插进了上一个按钮的中间 —— '
+                '这种错 API 全通但界面是坏的')
+            # 每个页签都要有对应的 page-xxx 容器
+            _missing_page = []
+            for n in _names:
+                if ('id="page-%s"' % n) not in _html:
+                    _missing_page.append(n)
+            add('每个页签都有对应容器', not _missing_page,
+                ('缺 page-%s' % ', '.join(_missing_page))
+                if _missing_page else '全部对应',
+                '有页签没内容，点了会是一片空白')
+        except Exception as e:
+            add('页签结构完整', False, '读首页失败：%s' % str(e)[:80])
+
         base = 'http://127.0.0.1:%d' % port
         # 拿 token
         #

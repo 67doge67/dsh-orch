@@ -158,15 +158,15 @@ PAGE = r'''<!DOCTYPE html>
 
   <div class="tabs">
     <button class="tab on" data-tab="status"
-              title="切换模式（对话模式 / 自我迭代）+ 看正在跑和最近完成的任务">状态</button>
+            title="切换模式（对话模式 / 自我迭代）+ 看正在跑和最近完成的任务">状态</button>
     <button class="tab" data-tab="models"
-              title="登记模型：加 provider / base / key，登记过的才能派活">模型</button>
+            title="登记模型：加 provider / base / key，登记过的才能派活">模型</button>
     <button class="tab" data-tab="slots"
-              title="给模型换工位：每个活（评审员 / 分诊…）坐着哪个模型">岗位</button>
+            title="给模型换工位：每个活（评审员 / 分诊…）坐着哪个模型">岗位</button>
     <button class="tab" data-tab="usage"
-      <button class="tab" data-tab="settings"
-              title="改插件设置：自启 / 默认模式 / 工具开关 / 超时 / 路径">设置</button>
-              title="看 token 花在哪儿：按模型 / 按小时 / 输入最大的几次">用量</button>
+            title="看 token 花在哪儿：按模型 / 按小时 / 输入最大的几次">用量</button>
+    <button class="tab" data-tab="settings"
+            title="改插件设置：自启 / 默认模式 / 工具开关 / 超时 / 路径">设置</button>
   </div>
 
   <div id="err"></div>
