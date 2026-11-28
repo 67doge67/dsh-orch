@@ -350,6 +350,66 @@ def step_review(task, workdir, model=None, timeout=600, max_files=8):
 # 链
 # ============================================================
 
+def _summarize(chain):
+    """把 chain 数组压成几行「人话摘要」。
+
+    ★ 2026-11-28 加（外部评审 Claude 的第 1 条）：
+      「deliver.js 把活全交给 orch_chain.py 跑，但链路里失败时返回给 agent
+        的只是一段文本。如果 verified_fail 发生在第 2 轮，
+        用户根本看不出是哪一步失败、模型给出了什么、验收输出是什么。
+        建议：在三态返回里附上每一步的简要摘要
+        （哪一轮、用了什么模型、验收退出码、stderr 前 300 字符）。」
+
+    chain 里本来就有每步的完整记录，但它是几千字符的 JSON，
+    混在一起时没人看得出「第 2 轮失败」—— 这个函数只负责把它压成几行。
+    """
+    if not chain:
+        return '（没有步骤记录）'
+
+    lines = []
+    for i, st in enumerate(chain, 1):
+        name = st.get('step') or ('step%d' % i)
+        ok = st.get('ok')
+        mark = '✓' if ok else '✗'
+        bits = ['%s %d. %s' % (mark, i, name)]
+
+        if st.get('error'):
+            bits.append('错误：%s' % str(st['error'])[:200])
+
+        # 各步的专属信息
+        if name == 'route' or 'model' in st:
+            if st.get('model'):
+                bits.append('模型 %s' % st['model'])
+            if st.get('source'):
+                bits.append('来源 %s' % st['source'])
+            if st.get('kind'):
+                bits.append('kind=%s' % st['kind'])
+        if 'rounds' in st:
+            bits.append('%s 轮' % st['rounds'])
+        if st.get('stop_reason'):
+            bits.append('停在 %s' % st['stop_reason'])
+        if st.get('elapsed') is not None:
+            bits.append('%.1fs' % st['elapsed'])
+
+        lines.append('  ' + ' · '.join(bits))
+
+        # 验收输出（关键：用户最想看这个）
+        for k in ('verify_stdout', 'verify_stderr', 'stdout', 'stderr',
+                  'output'):
+            v = st.get(k)
+            if v:
+                v = str(v).strip()
+                if v:
+                    lines.append('       %s: %s'
+                                 % (k, v[:300].replace('\n', ' | ')))
+        # 评审意见
+        if st.get('review'):
+            lines.append('       评审: %s'
+                         % str(st['review'])[:300].replace('\n', ' | '))
+
+    return '\n'.join(lines)
+
+
 def run_chain(task, workdir, verify_spec=None,
               explicit_model=None, task_type='code_write', difficulty='medium',
               max_seconds=900, allow='python',
@@ -663,6 +723,9 @@ def main():
         result = run_chain(task=a.task, workdir=a.workdir, **common)
 
     if a.json:
+        # ★ 2026-11-28：给 result 加一份人话摘要（不破坏原有结构）
+        if isinstance(result, dict):
+            result['summary'] = _summarize(result.get('chain') or [])
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
         print('=' * 70)

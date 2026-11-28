@@ -1305,7 +1305,7 @@ lib/
   validate.js       ~100 行  参数校验（数值范围 / 文件存在 / argparse 劫持）
   model.js          ~345 行  调 llm_chat.py / 拆 provider:model
   tools/
-    deliver.js      ~180 行  orch_deliver
+    deliver.js      ~210 行  orch_deliver
     models.js       ~130 行  orch_models
     many.js         ~120 行  orch_many
     agent.js        ~110 行  orch_agent
