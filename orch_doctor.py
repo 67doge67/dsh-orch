@@ -126,7 +126,7 @@ def check_tools():
         return
 
     js = io.open(INDEX_JS, encoding='utf-8').read()
-    n1 = set(re.findall(r"ctx\.tools\.register\(\{\s*name:\s*'(orch_\w+)'", js))
+    n1 = set(re.findall(r"name:\s*'(orch_\w+)'", js))
     n2 = set(re.findall(r"makeCheckTool\(\s*'(orch_\w+)'", js))
     tools_js = n1 | n2
     add(cat, 'index.js 注册了 %d 个工具' % len(tools_js), len(tools_js) >= 10,
@@ -544,7 +544,7 @@ def check_tool_count_docs():
         add(cat, '能读 index.js', False)
         return
     js = io.open(INDEX_JS, encoding='utf-8').read()
-    n1 = set(re.findall(r"ctx\.tools\.register\(\{\s*name:\s*'(orch_\w+)'", js))
+    n1 = set(re.findall(r"name:\s*'(orch_\w+)'", js))
     n2 = set(re.findall(r"makeCheckTool\(\s*'(orch_\w+)'", js))
     actual = len(n1 | n2)
 
@@ -564,9 +564,14 @@ def check_tool_count_docs():
         allowed.add(sub)
 
     bad = []
+    # 跳过 docs/ 下的设计文档（2026-11-28）：
+    #   docs/tools-enabled-spec.md 里写「默认 3 个」「可选 8 个」是设计说明，
+    #   不是「工具总数」，不该被当成文档数字错误。
+    SKIP_DIRS = ('docs',)
     for root, dirs, files in os.walk(HERE):
         dirs[:] = [d for d in dirs
-                   if d not in ('.git', '__pycache__', 'node_modules')]
+                   if d not in ('.git', '__pycache__', 'node_modules')
+                   and d not in SKIP_DIRS]
         for f in files:
             if not f.endswith(('.md', '.json', '.py', '.js', '.mjs', '.yml')):
                 continue

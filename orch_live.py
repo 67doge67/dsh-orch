@@ -57,7 +57,7 @@ def count_expected_tools():
         js = io.open(INDEX_JS, encoding='utf-8').read()
     except Exception:
         return 0
-    n1 = set(re.findall(r"ctx\.tools\.register\(\{\s*name:\s*'(orch_\w+)'", js))
+    n1 = set(re.findall(r"name:\s*'(orch_\w+)'", js))
     n2 = set(re.findall(r"makeCheckTool\(\s*'(orch_\w+)'", js))
     return len(n1 | n2)
 
