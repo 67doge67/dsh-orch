@@ -20,7 +20,24 @@ import sys
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-TABLE = os.path.join(HERE, 'model_capabilities.json')
+# 能力表路径（2026-11-28 改：支持两套配置）
+#
+#   优先用 model_capabilities.local.json（本地真实数据，.gitignore 排除）
+#   没有就用 model_capabilities.json（空框架，进仓库）
+#
+# 这样「我们自己用的」和「打包出去的」是同一份代码、不同数据文件。
+TABLE_LOCAL = os.path.join(HERE, 'model_capabilities.local.json')
+TABLE_PUBLIC = os.path.join(HERE, 'model_capabilities.json')
+
+
+def _pick_table():
+    """有本地数据就用本地的，否则用公开的空框架。"""
+    if os.path.exists(TABLE_LOCAL):
+        return TABLE_LOCAL
+    return TABLE_PUBLIC
+
+
+TABLE = _pick_table()
 
 VALID_TASKS = ('code_write', 'code_review', 'long_task', 'research', 'quick_check')
 # 难度档位不再写死在这里（2026-11-27 改）。

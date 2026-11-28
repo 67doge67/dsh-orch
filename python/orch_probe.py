@@ -557,8 +557,11 @@ def archive(rep, is_builtin=True):
 
     # 顺便记进能力表（给 orch_route 用）
     try:
-        cap_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                'model_capabilities.json')
+        _here = os.path.dirname(os.path.abspath(__file__))
+        # 优先写 .local.json（本地真实数据，.gitignore 排除）；没有就用公开的空框架
+        cap_path = os.path.join(_here, 'model_capabilities.local.json')
+        if not os.path.exists(cap_path):
+            cap_path = os.path.join(_here, 'model_capabilities.json')
         if os.path.exists(cap_path):
             cap = json.loads(io.open(cap_path, encoding='utf-8').read())
             name = rep['model']
