@@ -229,6 +229,10 @@ jobs:
       # 已有 1 条**已知盲区**（三态：unverified 从 3 改成 1）——
       # 覆盖它要走「验收器超时 300 秒」，不适合放进 CI。
       # 那条用 known_blind 标了，不阻塞 CI；出现**新**盲区才会红。
+      - name: Node 内置模块都 import 了（ESM 里 fs/path/os 不是全局）
+        shell: bash
+        run: python tests/import_check.py
+
       - name: 突变测试（测试本身有判别力）
         shell: bash
         run: |
