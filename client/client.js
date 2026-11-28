@@ -232,6 +232,15 @@ async function discoverPanelUrl() {
 
  // ── 抽屉 ─────────────────────────────────────────────────
       function buildDrawer() {
+        // ★ 2026-11-28：同样的道理 —— 先查 DOM。
+        //   插件被加载两次时，也会建出两个 #orch-drawer
+        //   （虽然视觉上只看到一个，但 DOM 里是两份，事件会重复绑定）。
+        const _existingDrawer = document.getElementById(DRAWER_ID)
+        if (_existingDrawer) {
+          drawer = _existingDrawer
+          return drawer
+        }
+
         if (drawer) return drawer
         drawer = document.createElement('div')
         drawer.id = DRAWER_ID
@@ -411,6 +420,31 @@ async function discoverPanelUrl() {
  // ── FAB ──────────────────────────────────────────────────
       function buildFab() {
         if (fab) return fab
+
+        // ★ 2026-11-28 修（府主：「我这里怎么出现了两个编排按钮？点进去都是一模一样的」）
+        //
+        //   `if (fab) return fab` 只查**模块级变量**。
+        //   如果这个 client plugin 被加载了两次（HMR 热更新没清掉旧实例、
+        //   或者宿主把同一个插件实例化了两次），
+        //   就会有两个**独立的模块作用域**，`fab` 变量各有一份 →
+        //   两个都以为「还没有 FAB」→ 各建一个 → 用户看到两个「编排」按钮。
+        //
+        //   修法：先查 **DOM**。DOM 是全局的，跨模块实例共享。
+        //   已经有 #orch-fab 就复用它，不再新建。
+        // 查 DOM 里所有同 id 的元素（getElementById 只返回第一个，
+        // 但恶意/重复加载的情况下 DOM 里可能有两份）→ 保留第一个，删掉其余
+        const _allFabs = document.querySelectorAll('#' + FAB_ID)
+        if (_allFabs.length > 1) {
+          for (let i = 1; i < _allFabs.length; i++) {
+            try { _allFabs[i].remove() } catch (e) {}
+          }
+        }
+        const _existingFab = document.getElementById(FAB_ID)
+        if (_existingFab) {
+          fab = _existingFab
+          return fab
+        }
+
         fab = document.createElement('div')
         fab.id = FAB_ID
         fab.innerHTML = '<span class="dot"></span><span>编排</span><span class="n"></span>'
