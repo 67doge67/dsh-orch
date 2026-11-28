@@ -977,6 +977,92 @@ def main():
         print_once()
         return 0
 
+    # ★ 2026-11-28 修（实测发现 9 个面板进程同时起来，占 8765-8773）：
+    #
+    #   原来的逻辑是「端口被占就往后找」（8765→8776），
+    #   本意是「让面板总能起来」。但配上 startPanelOnce 的竞态：
+    #   N 个会话同时探端口（都发现空闲）→ N 个都 spawn
+    #   → N 个进程各自往后找到一个空端口 → **一个都不退出**。
+    #
+    #   实测：9 个同秒起的进程。用户连到哪个看运气。
+    #
+    #   修法：起之前先看「是不是已经有一个面板在跑了」。
+    #   已经有 → 直接退出（退出码 0，因为这不是错误，是「没必要再起一个」）。
+    #
+    #   ★ 怎么判断「已经有一个」：**原子抢锁**（不是先看后做 —— 那还有窗口）。
+    #
+    #   实测过两版：
+    #     第一版「读 port 文件 + ping /ping」→ 5 个同时起，5 个全活
+    #       （因为检查的时候第一个还没写完 port 文件，窗口期漏过去了）
+    #     第二版（本版）「open(lock, 'wx') 原子创建」→ 只有一个能成功
+    #
+    #   open(path, 'x') 是 O_CREAT|O_EXCL —— 操作系统保证原子，
+    #   两个进程同时抢，只有一个拿到，另一个立刻 FileExistsError。
+    #
+    #   ★ 锁必须能自己解开，否则上次崩溃留下的锁会让面板永远起不来：
+    #     · 锁里写 pid + 时间
+    #     · 超过 120 秒 → 当过期，删掉重抢
+    #     · 起服务成功后写 orch-panel.port（真正的端口号）
+    #     · 进程退出时删锁（atexit）
+    try:
+        import orch_config as _cfg_p
+        _lock = os.path.join(_cfg_p.DSH_HOME, 'orch-panel.lock')
+        _got = False
+        # 先处理过期锁
+        try:
+            if os.path.exists(_lock):
+                _age = time.time() - os.path.getmtime(_lock)
+                if _age > 120:
+                    os.remove(_lock)
+                    print('清掉过期锁（%.0f 秒前留下的）' % _age)
+        except Exception:
+            pass
+        try:
+            with io.open(_lock, 'x', encoding='utf-8') as _f:
+                _f.write('%d\n%s' % (os.getpid(),
+                                      time.strftime('%Y-%m-%dT%H:%M:%S')))
+            _got = True
+        except FileExistsError:
+            _got = False
+
+        if not _got:
+            # 抢不到锁 —— 但要区分「真的有活在跑的」和「锁是死的」
+            _old_port = ''
+            try:
+                _pf = os.path.join(_cfg_p.DSH_HOME, 'orch-panel.port')
+                if os.path.exists(_pf):
+                    _old_port = io.open(_pf, encoding='utf-8').read().strip()
+            except Exception:
+                pass
+            if _old_port.isdigit():
+                import urllib.request as _ur
+                _op = urllib.request.build_opener(
+                    urllib.request.ProxyHandler({}))
+                try:
+                    with _op.open('http://127.0.0.1:%s/ping' % _old_port,
+                                  timeout=1.5) as _r:
+                        if _r.status == 200:
+                            print('已有面板在跑：http://127.0.0.1:%s/'
+                                  '（这次不再起第二个）' % _old_port)
+                            return 0
+                except Exception:
+                    pass
+            # 锁在但连不上 → 可能是别的进程正在启动中，等它一会儿再说
+            print('另一个面板正在启动（锁被占用），这次不重复起')
+            return 0
+
+        # 抢到锁了 —— 注册退出时清理
+        import atexit
+        def _cleanup_lock():
+            try:
+                os.remove(_lock)
+            except Exception:
+                pass
+        atexit.register(_cleanup_lock)
+    except Exception as _e:
+        # 锁机制本身坏了不应该让面板起不来 —— 打出来，继续起
+        print('⚠ 单实例锁失败（可能起多个面板）：%s' % str(_e)[:100])
+
     # 端口被占就往后找
     srv = None
     port = a.port
