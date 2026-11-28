@@ -236,6 +236,35 @@ except Exception:
 
 
 # ===========================================================================
+# LLM 适配器的兜底（2026-11-28 加，sol 第 1 条）
+#
+# 问题：原来 LLM_CHAT 指向 <DSH_HOME>/tools/llm_chat.py —— 那是**用户自己准备的**
+#       脚本，不随插件分发。装完插件、配好 key 之后，第一次跑会报
+#       「llm_chat.py 不存在」，然后用户要去翻 README 找骨架、复制、改路径。
+#
+# 改法：用户的没有 → 用插件自带的 llm_chat_default.py（只 OpenAI 兼容）。
+#       用户的**有** → 优先用用户的（他可以支持任何协议）。
+#
+# 项目负责人 2026-11-28 定的：「只带一个 openai 兼容接口。
+# 因为我们本来就用的是 DSH 插件，又不是其他插件。」
+#
+# 查找顺序（明确写在这儿，别再猜）：
+#   ① DSH_LLM_CHAT 环境变量（显式指定，最高优先）
+#   ② <DSH_HOME>/tools/llm_chat.py（用户自己的）
+#   ③ 本插件 python/llm_chat_default.py（自带的兜底）
+# ===========================================================================
+
+_explicit = os.environ.get('DSH_LLM_CHAT')
+if _explicit and os.path.exists(_explicit):
+    LLM_CHAT = _explicit
+elif not os.path.exists(LLM_CHAT):
+    _bundled = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), 'llm_chat_default.py')
+    if os.path.exists(_bundled):
+        LLM_CHAT = _bundled
+
+
+# ===========================================================================
 # 同目录模块导入 + UsageTracker（2026-11-28 从 orch_agent / review_loop 抽出来）
 #
 # 原来这两个文件各写一遍：
