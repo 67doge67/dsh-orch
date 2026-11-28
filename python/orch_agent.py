@@ -949,7 +949,28 @@ def main():
                          'fresh=每轮清空，只在完全无状态的活上用。'
                          '注意：任务之间本来就是新会话（每次调用是独立进程），'
                          '所以「做完一件工作就新开」是默认行为，不用切。')
-    ap.add_argument('--max-rounds', type=int, default=40)
+    # ★ 2026-11-28 修（府主指出的深层问题）：
+    #
+    #   府主的判断：「之前用 fresh 不是目的是为了一轮出结果吗？」
+    #
+    #   对。fresh 的设计意图是「每轮重建上下文」——
+    #   它隐含假设是**任务不需要跨轮记忆**（办事型，一轮或几轮做完）。
+    #   而 --max-rounds 的默认值原来是硬编码的 **40**。
+    #
+    #   于是 `fresh + 40` 这个组合等于：
+    #     40 次「重新理解任务」→ 每次都重读同样的文件 → 卡死循环
+    #   实测：40 轮里 read_file 同一个测试文件 78 次，一次都没写。
+    #
+    #   而 `continue + 40` 是正常的（累积历史，模型记得上一轮做了什么）。
+    #   实测同一个任务：5-6 轮就做完，verified_pass。
+    #
+    #   → 所以不是「fresh 不好」，是**两种模式该配不同的轮数上限**：
+    #       fresh    ：轮数要小（每轮都是重新理解，多了就是浪费）
+    #       continue ：轮数可以大（累积历史，多几轮是加深）
+    #   用户显式传了就听用户的。
+    ap.add_argument('--max-rounds', type=int, default=None,
+                    help='最多几轮。不写时按 context-mode 定默认：'
+                         'fresh=8（每轮重建，多了浪费）/ continue=40（累积历史）')
     ap.add_argument('--max-seconds', type=int, default=1800)
     ap.add_argument('--max-tokens', type=int, default=900000)
     ap.add_argument('--min-seconds', type=int, default=0,
@@ -996,7 +1017,12 @@ def main():
     print('=' * 66)
     print('  agent: %s (%s)' % (model, provider))
     print('  workdir: %s' % workdir)
-    print('  上限: %d 轮 / %d 秒 / %d token' % (a.max_rounds, a.max_seconds, a.max_tokens))
+    # ★ 2026-11-28：按 context-mode 定轮数默认（见上面 --max-rounds 的注释）
+    if getattr(a, 'max_rounds', None) is None:
+        a.max_rounds = 8 if a.context_mode == 'fresh' else 40
+
+    print('  上限: %d 轮 / %d 秒 / %d token（%s 模式）'
+          % (a.max_rounds, a.max_seconds, a.max_tokens, a.context_mode))
     print('=' * 66)
 
     _tracker = UsageTracker() if UsageTracker else None
