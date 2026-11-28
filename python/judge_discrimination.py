@@ -105,7 +105,17 @@ def check_discrimination(test_module, cwd, impl_module):
     """
     # impl_module 可能是 'add' / 'project.utils' / 'project/utils'
     _iname = impl_module if impl_module.endswith('.py') else impl_module + '.py'
-    _irel = _iname.replace('.', os.sep) if os.sep not in _iname else _iname
+    # 2026-11-28 修 bug：原来写的是
+    #     _irel = _iname.replace('.', os.sep) if os.sep not in _iname else _iname
+    # 它把 **.py 里的那个点也替换了** → 'add.py' 变成 'add\\py'，路径不存在。
+    # 后面那段兜底（_ialt）会把文件存在时的情况纠正回来，所以平时看不出来；
+    # 但模块名写错、文件不存在时，报错会显示 "WD\\add\\py"，
+    # 让人以为路径算错了，其实是模块名写错了。
+    # 正确做法：先把 .py 剥掉再换点号。
+    if os.sep in _iname or '/' in _iname:
+        _irel = _iname                              # 已经是路径了，别动
+    else:
+        _irel = _iname[:-3].replace('.', os.sep) + '.py'
     impl_path = os.path.join(cwd, _irel)
     if not os.path.exists(impl_path):
         _ialt = _iname.replace('.py', '').replace('.', os.sep) + '.py'
@@ -114,7 +124,11 @@ def check_discrimination(test_module, cwd, impl_module):
             impl_path = _ip2
 
     _tname = test_module if test_module.endswith('.py') else test_module + '.py'
-    _tname = _tname.replace('.', os.sep) if os.sep not in _tname else _tname
+    # 同上修法（2026-11-28）：先剥 .py 再换点号
+    if os.sep in _tname or '/' in _tname:
+        pass                                        # 已经是路径，别动
+    else:
+        _tname = _tname[:-3].replace('.', os.sep) + '.py'
     test_path = os.path.join(cwd, _tname)
     if not os.path.exists(test_path):
         _alt = test_module.replace('.py', '').replace('.', os.sep) + '.py'
