@@ -799,7 +799,32 @@ if __name__ == '__main__':
     # 自测
     import sys
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-    print('状态文件: %s' % STATUS_FILE)
+
+    # ★★ 2026-11-29 修（府主报的「任务过一会又冒出来」的真凶之一）：
+    #
+    #   这个自测原来**直接写真实的状态文件**（~/.dsh/orch-status.json）。
+    #   于是每跑一次 `python orch_status.py`，就往用户的**真实面板**里
+    #   塞一条「测试任务：写个 42」。
+    #
+    #   实测：finished_recent 里 12 条一模一样的「写个 42」，
+    #   时间从 07:20 到 07:36，每 2–3 分钟一条 —— 全是我测试时跑出来的。
+    #   府主看到的就是「任务过一会又冒出来一个」。
+    #
+    #   修：自测跑在**临时 DSH_HOME** 里，跑完删掉。
+    #   和 tristate.py 是同一套做法（2026-11-28 加的那次）。
+    import os as _os_self
+    import shutil as _sh_self
+    import tempfile as _tf_self
+    _orig_home = _os_self.environ.get('DSH_HOME')
+    _tmp_home = _tf_self.mkdtemp(prefix='orch-status-selftest-home-')
+    _os_self.environ['DSH_HOME'] = _tmp_home
+
+    # DSH_HOME 变了，STATUS_FILE 是模块级常量 —— 要重新算
+    _mod = sys.modules[__name__]
+    _mod.STATUS_FILE = _os_self.path.join(_tmp_home, 'orch-status.json')
+    _mod.CANCEL_DIR = _os_self.path.join(_tmp_home, 'orch-cancel')
+
+    print('状态文件: %s（临时，自测完删掉）' % _mod.STATUS_FILE)
     # 2026-11-28 去本机化：原来是 r'D:\tmp'（本机特定路径），
     # 换成系统临时目录 —— 在任何机器上都能跑，而且不会在 D 盘留垃圾
     import tempfile as _tf
@@ -817,3 +842,14 @@ if __name__ == '__main__':
     if d['finished_recent']:
         t = d['finished_recent'][0]
         print('  最新: %s %s %ss' % (t['model'], t['status'], t.get('seconds')))
+
+    # 清理：恢复环境变量 + 删临时目录
+    try:
+        _sh_self.rmtree(_tmp_home, ignore_errors=True)
+    except Exception:
+        pass
+    if _orig_home is None:
+        _os_self.environ.pop('DSH_HOME', None)
+    else:
+        _os_self.environ['DSH_HOME'] = _orig_home
+    print('（已清理临时文件；真实状态文件没被碰过）')
