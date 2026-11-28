@@ -304,13 +304,30 @@ def parse_audit_from_stdout(stdout_text):
 #   （「还没有结论」在状态机里就是 state 不到 completed。
 #     但 sync 模式下工具必须返回一个三态给调用方，所以用 unverified + reason。）
 
-INCOMPLETE_STOP_REASONS = (
-    # 预算/时间/轮数耗尽 —— 半成品
+# ★ 2026-11-29 二次修正（我第一版把 max_seconds 也拦了，结果 tristate 红了）：
+#
+#   第一版我拦了全部「没跑完」的原因，包括 max_seconds / max_rounds / max_tokens。
+#   但**原来这些是会去验收的** —— 用户和测试都依赖那个行为：
+#     tristate 里「验收必失败」那个用例用的是 `--max-seconds 60`，
+#     而 agent 正常收工后验收命令 exit 1 → 应该判 verified_fail（exit 1）。
+#     我一拦，它就变成 unverified（exit 3）→ 三态语义被我改坏了。
+#
+#   所以收窄范围：**只拦「用户主动停」和「父进程消失」这两种**。
+#   这两种原来根本不存在（是今天新加的 stop_reason），
+#   拦它们不会改变任何既有行为。
+#
+#   ★ 更彻底的「半成品不验收」留给以后：那需要先把
+#     「超时算不算半成品」这件事和用户确认清楚 —— 因为
+#     「跑了 30 分钟超时，产物写了大半」和「5 秒就崩了」不是一回事。
+
+# 只拦这两种：它们的产物**必然**不完整（任务是被外部打断的）
+INCOMPLETE_STOP_REASONS = ('cancelled', 'parent_gone')
+
+# 下面这个是「跑完的可能性低」的名单 —— 只用于决定要不要升级，不用于拦验收
+LIKELY_INCOMPLETE_REASONS = (
     'max_seconds', 'max_seconds_reached', 'max_rounds', 'max_tokens',
     'no_progress', 'llm_error',
-    # ★ 2026-11-29 补：用户主动停 / 父进程消失 —— 也是半成品
-    'cancelled', 'parent_gone',
-)
+) + INCOMPLETE_STOP_REASONS
 
 
 def is_incomplete(stop_reason):
@@ -1004,8 +1021,10 @@ def main():
     #   ① 跑完了，但写错了      -> 换模型有独立解法的价值，值得升级
     #   ② 没跑完（时间/轮数耗尽） -> 产物只是「没写完」，换个模型同样跑不完
     #                              白花一轮钱，还多等一倍时间
-    # ★ 2026-11-29：改用统一的 is_incomplete()（含 cancelled / parent_gone）
-    _run_completed = not is_incomplete(r1.get('stop_reason'))
+    # ★ 用 LIKELY_INCOMPLETE（含原有的 max_seconds 等 + 新的两个）
+    #   注意不是 is_incomplete —— 那个现在只用来拦验收
+    _run_completed = (r1.get('stop_reason')
+                      not in LIKELY_INCOMPLETE_REASONS)
 
 
     if (final_status == 'verified_fail'
