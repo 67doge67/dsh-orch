@@ -141,6 +141,22 @@ def _run_py_test(rel_path, label, cat, timeout=300, quick=False):
         add(cat, label, True, 'UNKNOWN（没验成）：%s' % str(e)[:110])
 
 
+def check_verify_isolation(quick=False):
+    """跑 tests/verify_isolation.py，验「验收器隔离」这个安全判定。
+
+    ★ 为什么这条重要：
+        check_verify_isolation 判错（把危险判成安全）会拿到假的 verified_pass。
+        这是实测复现过的：产物是错的 '41'，篡改 verify.py 后判了 PASS。
+
+    ★ 特别是 junction 那条：
+        Windows 上普通用户能建 junction，workdir 里放一个指向外面，
+        模型就能通过它改外面的文件。这时「词法在内、real 在外」——
+        必须判危险。文件注释里写着「我差点只用 realpath，那是错的」。
+        这条测试是做了「故意弄坏」之后才补上的（原来 11 个用例抓不到 or→and）。
+    """
+    _run_py_test('tests/verify_isolation.py', '验收器隔离', '隔离判定', quick=quick)
+
+
 def check_chain_judge(quick=False):
     """跑 tests/chain_judge.py，验「judge 崩了能降级」+「多任务汇总不错判」。
 
@@ -1263,6 +1279,7 @@ def main():
     check_tristate(quick=a.quick)
     check_judge_store(quick=a.quick)
     check_chain_judge(quick=a.quick)
+    check_verify_isolation(quick=a.quick)
 
     if a.json:
         print(json.dumps(results, ensure_ascii=False, indent=2))
