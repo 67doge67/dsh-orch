@@ -58,11 +58,11 @@
   },
   "author": {
     "name": "DeepSeek",
-    "note": "代码、文档、测试由 DeepSeek（DSH 上的 AI agent）生成；需求、方向与预算由 YOUR_NAME 提供。"
+    "note": "代码、文档、测试由 DeepSeek（DSH 上的 AI agent）生成；需求、方向与预算由 your-name 提供。"
   },
   "contributors": [
     {
-      "name": "YOUR_NAME",
+      "name": "your-name",
       "role": "需求 / 方向 / 预算"
     }
   ]
