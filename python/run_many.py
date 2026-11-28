@@ -25,7 +25,7 @@ import subprocess
 import sys
 import time
 
-from orch_env import build_env, needs_shell, to_argv
+from orch_env import build_env, needs_shell, to_argv, run_command
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -217,31 +217,6 @@ def parse_judge_stdout(stdout):
 
 
 
-def run_command(cmd, cwd, env, timeout, on_shell=None):
-    """统一的命令执行入口。
-
-    返回 (returncode, output, used_shell)。
-    used_shell=True 表示这条命令必须走 shell（有元字符或拆不开）。
-    """
-    import subprocess
-    if needs_shell(cmd):
-        if on_shell:
-            on_shell(cmd)
-        p = subprocess.run(cmd, shell=True, capture_output=True,
-                           cwd=cwd, env=env, timeout=timeout)
-        return p.returncode, p.stdout or b'', p.stderr or b'', True
-
-    argv = to_argv(cmd)
-    if argv is None:
-        if on_shell:
-            on_shell(cmd)
-        p = subprocess.run(cmd, shell=True, capture_output=True,
-                           cwd=cwd, env=env, timeout=timeout)
-        return p.returncode, p.stdout or b'', p.stderr or b'', True
-
-    p = subprocess.run(argv, shell=False, capture_output=True,
-                       cwd=cwd, env=env, timeout=timeout)
-    return p.returncode, p.stdout or b'', p.stderr or b'', False
 
 
 def run_judge(judge_cmd_template, workdir):

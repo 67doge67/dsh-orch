@@ -49,7 +49,7 @@
 要真隔离，只有一条路：换一个用户 / 换一台机器 / 用 OS 级沙箱。
 """
 import sys, io, os, json, time, re, shutil, subprocess, argparse
-from orch_env import build_env, needs_shell, to_argv
+from orch_env import build_env, needs_shell, to_argv, run_command
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -357,47 +357,6 @@ _INLINE_COMPILED = [(_re.compile(p, _re.IGNORECASE), why) for p, why in INLINE_C
 
 
 
-def run_command(cmd, cwd, env, timeout, on_shell=None):
-    """统一的命令执行入口。
-
-    返回 (returncode, output, used_shell)。
-    used_shell=True 表示这条命令必须走 shell（有元字符或拆不开）。
-    """
-    import subprocess
-    if needs_shell(cmd):
-        # 2026-11-28：走 shell 的命令要留痕 —— 这是「可审计的任意命令」
-        # 和「不设防的任意命令」的区别。
-        audit_write('run_cmd_uses_shell', {
-            'cmd': cmd,
-            'cwd': cwd,
-            'reason': 'metacharacters_or_unparsable',
-        })
-        if on_shell:
-            on_shell(cmd)
-# 这里必须 shell=True：
-#   `needs_shell(cmd)` 已经判过「这条命令里有元字符（|、>、&&、引号）或者
-#   用 shlex 拆不开」—— 那种命令用 shell=False 根本跑不了。
-#   能被 shlex 拆开的命令都走下面 shell=False 那条路（L430 起）。
-# ⚠ 风险已知：shell=True 下 cmd 里的内容由 shell 解释，
-#   所以白名单只比第一个词是不够的（`python -c "..."` 能绕过）。
-#   缓解：check_inline_code 拦 -c；审计记完整命令；README 写清边界。
-#   `# noqa: shell-true reason=metacharacters-only`
-
-        p = subprocess.run(cmd, shell=True, capture_output=True,
-                           cwd=cwd, env=env, timeout=timeout)
-        return p.returncode, p.stdout or b'', p.stderr or b'', True
-
-    argv = to_argv(cmd)
-    if argv is None:
-        if on_shell:
-            on_shell(cmd)
-        p = subprocess.run(cmd, shell=True, capture_output=True,
-                           cwd=cwd, env=env, timeout=timeout)
-        return p.returncode, p.stdout or b'', p.stderr or b'', True
-
-    p = subprocess.run(argv, shell=False, capture_output=True,
-                       cwd=cwd, env=env, timeout=timeout)
-    return p.returncode, p.stdout or b'', p.stderr or b'', False
 
 
 def extract_outside_paths(cmd, workdir):
@@ -815,14 +774,10 @@ def exec_tool(name, args, workdir, allowed_cmds):
                     _shelled.append(c)
 
                 rc, _o, _e, _used_shell = run_command(
-                    cmd, workdir, build_env(), 300, on_shell=_note_shell)
+                    cmd, workdir, build_env(), 300, on_shell=_note_shell, audit=audit_write)
                 out = (_o + _e).decode('utf-8', errors='replace')
-                if _used_shell:
-                    audit_write('run_cmd_shell', {
-                        'cmd': cmd,
-                        'why': '命令含 shell 元字符，必须走 shell',
-                        'note': '这不是沙箱：模型仍能读凭据/联网/删文件',
-                    })
+                # 走 shell 的审计已经在 orch_env.run_command 里记了（kind=run_cmd_uses_shell，
+                # 带 reason 说明是元字符还是拆不开）。这里不再重复记一条。
             except subprocess.TimeoutExpired:
                 audit_write('run_cmd_timeout', {'cmd': cmd, 'cwd': workdir,
                                                 'timeout': 300})

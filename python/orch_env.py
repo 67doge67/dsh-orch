@@ -148,3 +148,52 @@ def to_argv(cmd):
         return argv if len(argv) >= 1 else None
     except Exception:
         return None
+
+
+def run_command(cmd, cwd, env, timeout, on_shell=None, audit=None):
+    """统一的命令执行入口（2026-11-28 从 orch_agent.py / run_many.py 合并）。
+
+    返回 (returncode, stdout, stderr, used_shell)。
+    used_shell=True 表示这条命令必须走 shell（有元字符或拆不开）。
+
+    @param on_shell  回调，走 shell 时调用一次（老接口，保留兼容）
+    @param audit     回调，audit(kind, payload) —— 可选。
+                     orch_agent.py 传自己的 audit_write 进来，
+                     run_many.py 暂时传 None（它没有审计机制）。
+                     这样「要不要审计」由调用方决定，函数本体不用知道。
+
+    ★ 关于 shell=True（README 里也写了）：
+      走 shell 不是我们选的，是这几类命令用 shell=False 根本跑不了。
+      能被 shlex 拆开的命令都走下面 shell=False 那条路。
+      风险已知：shell=True 下 cmd 由 shell 解释，所以白名单只比第一个词不够。
+      缓解：check_inline_code 拦 -c；audit 记完整命令；README 写清边界。
+    """
+    import subprocess
+
+    def _note(reason):
+        if audit:
+            try:
+                audit('run_cmd_uses_shell', {
+                    'cmd': cmd, 'cwd': cwd, 'reason': reason,
+                })
+            except Exception:
+                pass          # 审计失败不影响命令本身
+        if on_shell:
+            on_shell(cmd)
+
+    if needs_shell(cmd):
+        _note('metacharacters')
+        p = subprocess.run(cmd, shell=True, capture_output=True,
+                           cwd=cwd, env=env, timeout=timeout)
+        return p.returncode, p.stdout or b'', p.stderr or b'', True
+
+    argv = to_argv(cmd)
+    if argv is None:
+        _note('unparsable_argv')
+        p = subprocess.run(cmd, shell=True, capture_output=True,
+                           cwd=cwd, env=env, timeout=timeout)
+        return p.returncode, p.stdout or b'', p.stderr or b'', True
+
+    p = subprocess.run(argv, shell=False, capture_output=True,
+                       cwd=cwd, env=env, timeout=timeout)
+    return p.returncode, p.stdout or b'', p.stderr or b'', False
