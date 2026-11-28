@@ -155,13 +155,17 @@ def find_dsh_bin():
         # npm 全局目录
         os.path.join(os.environ.get('APPDATA', ''),
                      'npm', 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'),
-        # 本机实测位置
-        os.path.join('F:\\AI\\ollama', REL),
+        # 2026-11-28 去本机化：删掉了写死的 os.path.join('F:\\AI\\ollama', REL)。
+        #   · 它原来的注释是「本机实测位置」—— 那就是本机特定
+        #   · 而下面 ④ 那段「扫几个盘符的常见根（C/D/E/F × AI/ollama）」
+        #     本来就会扫到它，所以删掉不损失任何能力
         # 用户目录下的常见位置
         os.path.join(os.path.expanduser('~'), REL),
     ]
     # ④ 扫几个盘符的常见根（最后一个兜底，慢但有效）
-    for drive in ('C:', 'D:', 'E:', 'F:'):
+    # 2026-11-28 去本机化之后，这是「非标准安装位置」的唯一兜底了 ——
+    # 所以盘符列表放宽到 G:（有些人把工具装在 G 盘）
+    for drive in ('C:', 'D:', 'E:', 'F:', 'G:'):
         extra.append(os.path.join(drive + os.sep, 'AI', 'ollama', REL))
 
     for c in extra:

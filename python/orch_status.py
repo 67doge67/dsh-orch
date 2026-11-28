@@ -217,7 +217,11 @@ if __name__ == '__main__':
     import sys
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     print('状态文件: %s' % STATUS_FILE)
-    tid = begin('deliver', 'your-model', '测试任务：写个 42', r'D:\tmp')
+    # 2026-11-28 去本机化：原来是 r'D:\tmp'（本机特定路径），
+    # 换成系统临时目录 —— 在任何机器上都能跑，而且不会在 D 盘留垃圾
+    import tempfile as _tf
+    _wd = _tf.mkdtemp(prefix='orch-status-selftest-')
+    tid = begin('deliver', 'your-model', '测试任务：写个 42', _wd)
     print('开了任务:', tid)
     note(tid, '第 1 轮开始')
     set_progress(tid, round=1, verify='pending')
