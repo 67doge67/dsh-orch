@@ -142,13 +142,77 @@ def step_agent(model, task, workdir, max_seconds=900, allow='python'):
     return out
 
 
+def step_check(verify_spec, workdir, timeout=300):
+    """环节③：跑验收，三态判定。
+
+    ★ 这里要显式区分两件事（评估会议要求）：
+        ok=false + exit_code=1        → 「活没干好」（验收器正常，产物不对）
+        ok=false + error/无 exit_code → 「验收器坏了」（跑不起来/超时）
+
+    返回的 check 环节里：
+        kind = 'work_wrong'    → 活没干好
+        kind = 'verifier_bad'  → 验收器坏了
+        kind = None            → 通过
+    """
+    import time
+    t0 = time.time()
+
+    if not verify_spec:
+        return {'step': 'check', 'ok': False, 'kind': 'no_verify',
+                'error': '没给验收命令 —— 没法判定做没做完',
+                'elapsed': 0}
+
+    # 容错（2026-11-28）：run_verify 要的是 JSON 字符串，不是 list。
+    # 传 list 会崩：「'list' object has no attribute 'strip'」。
+    # 用户/上层（index.js）很可能直接传数组，所以这里自动转换。
+    if isinstance(verify_spec, (list, tuple)):
+        import json as _json
+        verify_spec = _json.dumps(list(verify_spec))
+
+    try:
+        v = _deliver.run_verify(verify_spec, workdir, timeout)
+    except Exception as e:
+        return {'step': 'check', 'ok': False, 'kind': 'verifier_bad',
+                'error': 'run_verify 自己崩了: %s' % str(e)[:150],
+                'elapsed': round(time.time() - t0, 1)}
+
+    status = v.get('status')
+    exit_code = v.get('exit_code')
+
+    if status == 'verified_pass':
+        return {'step': 'check', 'ok': True, 'kind': None,
+                'status': status, 'exit_code': exit_code,
+                'elapsed': round(v.get('seconds') or (time.time() - t0), 1)}
+
+    if status == 'verified_fail':
+        # 活没干好（验收器正常执行了，只是产物不对）
+        return {'step': 'check', 'ok': False, 'kind': 'work_wrong',
+                'status': status, 'exit_code': exit_code,
+                'reason': (v.get('reason') or '')[:200],
+                'stderr': (v.get('stderr') or '')[-800:],
+                'elapsed': round(v.get('seconds') or (time.time() - t0), 1)}
+
+    # unverified：验收器本身有问题
+    return {'step': 'check', 'ok': False, 'kind': 'verifier_bad',
+            'status': status, 'exit_code': exit_code,
+            'reason': (v.get('reason') or '')[:200],
+            'unverified_reason': v.get('unverified_reason'),
+            'stderr': (v.get('stderr') or '')[-800:],
+            'elapsed': round(v.get('seconds') or (time.time() - t0), 1)}
+
+
+
 # ============================================================
 # 链
 # ============================================================
 
 def run_chain(task, workdir, explicit_model=None, difficulty='medium',
-              max_seconds=900, allow='python', task_type='code_write'):
-    """跑整条链。返回评估会议定的结构。"""
+              max_seconds=900, allow='python', task_type='code_write',
+              verify_spec=None, verify_timeout=300):
+    """跑整条链。返回评估会议定的结构。
+
+    verify_spec: 验收命令（argv JSON 或字符串）。不给就停在 unverified。
+    """
     chain = []
 
     # ① route
@@ -174,12 +238,41 @@ def run_chain(task, workdir, explicit_model=None, difficulty='medium',
                                               a.get('error', '')),
         }
 
-    # Step 1 到此为止：没有 check，所以状态是 unverified
-    # （Step 2 才会接 check，把这里换成三态判定）
+    # ③ check（Step 2 加的）
+    if not verify_spec:
+        # 没给验收命令 → 停在 unverified，但要说清「是你没给」
+        return {
+            'status': 'unverified',
+            'chain': chain,
+            'verdict': '派活成功，但没给验收命令 —— 没法判定做没做完',
+            'model': model,
+            'workdir': workdir,
+        }
+
+    c = step_check(verify_spec, workdir, verify_timeout)
+    chain.append(c)
+
+    if c.get('ok'):
+        return {
+            'status': 'verified_pass',
+            'chain': chain,
+            'verdict': '验收通过',
+            'model': model,
+            'workdir': workdir,
+        }
+
+    # 失败：要区分「活没干好」和「验收器坏了」
+    if c.get('kind') == 'work_wrong':
+        verdict = '活没干好（验收器正常执行，退出码 %s）' % c.get('exit_code')
+        status = 'verified_fail'
+    else:
+        verdict = '验收器坏了 —— 不是产物的问题：%s' % (c.get('reason') or '')
+        status = 'unverified'
+
     return {
-        'status': 'unverified',
+        'status': status,
         'chain': chain,
-        'verdict': '派活成功，但还没跑验收（Step 1 尚未接 check）',
+        'verdict': verdict,
         'model': model,
         'workdir': workdir,
     }
@@ -204,6 +297,11 @@ def main():
                     help='派活上限秒数')
     ap.add_argument('--allow', default='python',
                     help='run_cmd 允许的命令前缀')
+    ap.add_argument('--verify', default='',
+                    help='验收命令。argv 数组的 JSON（推荐）或字符串。'
+                         '不给就停在 unverified')
+    ap.add_argument('--verify-timeout', type=int, default=300,
+                    help='验收命令超时秒数，默认 300')
     ap.add_argument('--json', action='store_true', help='输出 JSON')
     a = ap.parse_args()
 
@@ -215,6 +313,8 @@ def main():
         max_seconds=a.max_seconds,
         allow=a.allow,
         task_type=a.task_type,
+        verify_spec=a.verify or None,
+        verify_timeout=a.verify_timeout,
     )
 
     if a.json:

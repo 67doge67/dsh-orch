@@ -63,7 +63,7 @@ jobs:
           set -e
           for f in orch_agent.py orch_deliver.py orch_gate.py orch_models.py \
                    orch_probe.py run_pipeline.py review_loop.py run_many.py \
-                   orch_route.py orch_panel.py orch_config.py; do
+                   orch_route.py orch_panel.py orch_config.py orch_chain.py orch_vision.py; do
             echo "--- $f"
             python "python/$f" --help > /dev/null
           done
