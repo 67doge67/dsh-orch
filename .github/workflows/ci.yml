@@ -57,6 +57,12 @@ jobs:
         run: python -m compileall -q python
 
       # ---------- ④ 每个脚本能 --help（真跑，不是只看语法） ----------
+      - name: judge 回归集
+        shell: bash
+        working-directory: packages/dsh-orch
+        run: |
+          python python/orch_regression.py --set tests/judge-regression.json
+
       - name: 每个入口能启动
         shell: bash
         run: |
@@ -64,7 +70,7 @@ jobs:
           for f in orch_agent.py orch_deliver.py orch_gate.py orch_models.py \
                    orch_probe.py run_pipeline.py review_loop.py run_many.py \
                    orch_route.py orch_panel.py orch_config.py orch_chain.py orch_vision.py \
-                   orch_signals.py orch_judge.py; do
+                   orch_signals.py orch_judge.py orch_regression.py; do
             echo "--- $f"
             python "python/$f" --help > /dev/null
           done

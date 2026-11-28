@@ -76,7 +76,7 @@ EXT_TO_CLASS = {
 KEYWORD_GROUPS = [
     # (强词, 弱词, 类别)
     (('改文字', '错别字', '排版', '替换'), ('改', '文字', '字数', '格式'), 'doc_edit'),
-    (('写代码', '实现', '重构', '修bug', '加功能'), ('代码', '函数', '修', 'bug'), 'code_write'),
+    (('写代码', '实现', '重构', '修bug', '加功能', '脚本', '程序'), ('代码', '函数', '修', 'bug', '写个'), 'code_write'),
     (('跑测试', '覆盖率', '单元测试'), ('测试', '断言', 'assert'), 'code_review'),
     (('整理', '汇总', '统计', '算一下'), ('表格', '数据', '求和', '统计'), 'data_edit'),
     (('生成图', '配图', '修图', '调亮'), ('画', '图', '图片'), 'image_edit'),
@@ -196,9 +196,26 @@ def guess_task_class(task, ext_count, keywords):
         return pick['class'], 'user_keyword:%s' % ','.join(
             (pick.get('strong') or pick.get('weak') or [])[:1])
 
-    # ② 扩展名（取占比最高的那个）
+    # ② 扩展名（2026-11-28 改：代码类优先于文档类）
+    #
+    # 为什么：回归集暴露的 bug ——
+    #   「写个脚本读取 Excel 生成报告」，目录里有 .py + .xlsx（各 1 个），
+    #   按「文件数最多」排会取到 .xlsx → 判成 data_edit。
+    #   但用户说的是「写个脚本」——这是代码任务，Excel 只是输入。
+    #
+    # 规则：同时有代码文件和文档文件时，代码优先
+    #      （纯文档目录里没有代码文件，所以不受影响）
     if ext_count:
-        # 按「文件数最多」排
+        CODE_EXTS = {'.py', '.js', '.ts', '.java', '.go', '.rs',
+                     '.c', '.cpp', '.h', '.html', '.css', '.vue',
+                     '.jsx', '.tsx'}
+        # 先找代码文件
+        code_hits = [(e, n) for e, n in ext_count.items() if e in CODE_EXTS]
+        if code_hits:
+            top_ext = sorted(code_hits, key=lambda x: -x[1])[0][0]
+            return 'code_write', 'file_ext:%s(code_priority)' % top_ext
+
+        # 没有代码文件 → 按文件数最多
         top_ext = sorted(ext_count.items(), key=lambda x: -x[1])[0][0]
         cls = EXT_TO_CLASS.get(top_ext)
         if cls:

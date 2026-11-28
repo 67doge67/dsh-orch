@@ -1,0 +1,173 @@
+{
+  "_about": {
+    "what": "judge 的回归集：每一条都是「任务 + 环境特征 → 正确的判断」",
+    "why": "评估会议：「没有回归集的 judge 不是 judge，是玄学。」",
+    "how_to_run": "python python/orch_judge.py --regression tests/judge-regression.jsonl",
+    "how_to_add": "加一条 {task, fixture, expect}，expect 里写你认为「正确的判断」应该是什么",
+    "expectable_fields": [
+      "task_class     —— 任务类别（doc_edit / code_write / ...）",
+      "rule_coverage  —— 规则能覆盖多少（full / partial / none）",
+      "has_test_cmd   —— 有没有测试命令",
+      "should_split   —— 要不要拆成多步",
+      "verify_kind    —— 验收方式（auto = 能自动化 / manual = 要人看 / null = 说不准）"
+    ],
+    "note": "种子数据全是「客观可判」的（比如有 pytest 就必然是 code_write），不需要人工标注。后面可以加需要人判断的条目。"
+  },
+
+  "cases": [
+    {
+      "id": "code-with-pytest",
+      "task": "给 main.py 加一个函数",
+      "fixture": {
+        "files": ["main.py", "test_main.py", "pyproject.toml"],
+        "contents": {"main.py": "print(1)\n", "test_main.py": "assert 1\n"}
+      },
+      "expect": {
+        "task_class": "code_write",
+        "rule_coverage": "full",
+        "has_test_cmd": true,
+        "should_split": false,
+        "verify_kind": "auto",
+        "_why": "有 .py + pyproject.toml → 代码项目；有测试标记 → 能自动验收"
+      }
+    },
+    {
+      "id": "code-no-test",
+      "task": "写个脚本算平均值",
+      "fixture": {
+        "files": ["README.md"],
+        "contents": {"README.md": "# 空项目\n"}
+      },
+      "expect": {
+        "task_class": "code_write",
+        "rule_coverage": "partial",
+        "has_test_cmd": false,
+        "should_split": false,
+        "verify_kind": "manual",
+        "_why": "关键词「脚本」→ code_write；但没测试 → 验收要构造"
+      }
+    },
+    {
+      "id": "ppt-edit",
+      "task": "帮我改个 PPT 的文字",
+      "fixture": {
+        "files": ["报告.pptx"],
+        "contents": {"报告.pptx": "fake"}
+      },
+      "expect": {
+        "task_class": "doc_edit",
+        "rule_coverage": "partial",
+        "has_test_cmd": false,
+        "should_split": false,
+        "verify_kind": "manual",
+        "_why": ".pptx + 关键词「改文字」→ doc_edit；PPT 没有天然测试 → 验收要构造"
+      }
+    },
+    {
+      "id": "excel-edit",
+      "task": "把这张表的金额列求和",
+      "fixture": {
+        "files": ["数据.xlsx"],
+        "contents": {"数据.xlsx": "fake"}
+      },
+      "expect": {
+        "task_class": "data_edit",
+        "rule_coverage": "partial",
+        "has_test_cmd": false,
+        "should_split": false,
+        "verify_kind": "manual",
+        "_why": ".xlsx + 关键词「求和」→ data_edit"
+      }
+    },
+    {
+      "id": "image-brighten",
+      "task": "把这张图调亮一点",
+      "fixture": {
+        "files": ["photo.jpg"],
+        "contents": {"photo.jpg": "fake"}
+      },
+      "expect": {
+        "task_class": "image_edit",
+        "rule_coverage": "partial",
+        "has_test_cmd": false,
+        "should_split": false,
+        "verify_kind": "manual",
+        "_why": ".jpg + 关键词「调亮」→ image_edit"
+      }
+    },
+    {
+      "id": "pure-natural-language",
+      "task": "弄好看点",
+      "fixture": {"files": [], "contents": {}},
+      "expect": {
+        "task_class": null,
+        "rule_coverage": "none",
+        "has_test_cmd": false,
+        "should_split": null,
+        "verify_kind": null,
+        "_why": "纯自然语言 + 空目录 → 规则完全判不了，必须问模型"
+      }
+    },
+    {
+      "id": "research-task",
+      "task": "查一下这个 API 怎么用",
+      "fixture": {"files": [], "contents": {}},
+      "expect": {
+        "task_class": "research",
+        "rule_coverage": "partial",
+        "has_test_cmd": false,
+        "should_split": false,
+        "verify_kind": "manual",
+        "_why": "关键词「查一下」→ research；调研没法自动验收"
+      }
+    },
+    {
+      "id": "multi-file-doc",
+      "task": "把这个 PPT 和配套的 Excel 一起改",
+      "fixture": {
+        "files": ["a.pptx", "b.xlsx"],
+        "contents": {"a.pptx": "fake", "b.xlsx": "fake"}
+      },
+      "expect": {
+        "task_class": "doc_edit",
+        "rule_coverage": "partial",
+        "has_test_cmd": false,
+        "should_split": true,
+        "verify_kind": "manual",
+        "_why": "两种文件类型 + 关键词「一起改」→ 应该拆成两步"
+      }
+    },
+    {
+      "id": "mixed-code-and-doc",
+      "task": "写个脚本读取这份 Excel 然后生成报告",
+      "fixture": {
+        "files": ["data.xlsx", "gen.py", "pyproject.toml"],
+        "contents": {"data.xlsx": "fake", "gen.py": "print(1)\n"}
+      },
+      "expect": {
+        "task_class": "code_write",
+        "rule_coverage": "full",
+        "has_test_cmd": true,
+        "should_split": null,
+        "verify_kind": "auto",
+        "_why": "有 .py + pyproject → 代码项目；但任务涉及 Excel，拆不拆要看模型判断"
+      }
+    },
+    {
+      "id": "video-task",
+      "task": "把这段视频剪短到 30 秒",
+      "fixture": {
+        "files": ["clip.mp4"],
+        "contents": {"clip.mp4": "fake"}
+      },
+      "expect": {
+        "task_class": "video_edit",
+        "rule_coverage": "partial",
+        "has_test_cmd": false,
+        "should_split": false,
+        "verify_kind": "manual",
+        "_why": ".mp4 + 关键词「剪」→ video_edit"
+      }
+    }
+  ]
+}
