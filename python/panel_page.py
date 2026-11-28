@@ -659,6 +659,12 @@ const SETTINGS = [
   { group: '默认行为', path: 'defaults.reviewSelf', kind: 'bool',
     label: '自我迭代（默认关）',
     help: '开 = 不叫评审员，只把测试输出交给写代码的模型自己判断。测试输出要写得很清楚才有意义' },
+  { group: '默认行为', path: 'defaults.allowAsync', kind: 'bool',
+    label: '允许异步派活（默认关）',
+    help: '开 = orch_deliver 可以用 mode:"async"（派完立刻返回 job_id，'
+          '任务在后台跑）。**关着更安全**：异步意味着主对话不等任务，'
+          '而「派出去的活和这轮对话共同存亡」是这个插件的设计原则。'
+          '想给长任务用异步时才打开' },
   { group: '工具开关', path: 'tools.enabled', kind: 'tools', restart: true,
     label: '注册哪些工具',
     help: '默认只开 3 个（deliver / agent / vision）。开关改了要重启 DSH 才生效' },

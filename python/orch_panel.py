@@ -562,6 +562,8 @@ class Handler(BaseHTTPRequestHandler):
                     # 默认行为
                     'defaults.contextMode': ('enum:fresh,continue', False),
                     'defaults.reviewSelf': ('bool', False),
+                    # ★ 2026-11-29：async 模式的总开关（默认 false）
+                    'defaults.allowAsync': ('bool', False),
                     # 工具开关（⚠ 改了要重启 DSH）
                     'tools.enabled': ('list', True),
                     # 超时（秒）
