@@ -387,6 +387,29 @@ def set_context_mode(mode):
     return True, '对话模式已改成 %s' % mode
 
 
+def review_self():
+    """自我迭代模式开关（orch_review 的 --self 默认值）。
+
+    ★ 默认 **False**（关闭）—— 这是府主 2026-11-28 定的：
+      「这个自我迭代模式默认是关闭的，而且注明是需要时才开启。」
+
+    两种模式的区别：
+      False（默认）  叫第二个模型当评审员，给 A 的是**另一个模型的判断**
+      True（--self） 不叫评审员，给 A 的是**测试输出原文**（机器判定的事实）
+
+    风险（开启前该知道）：测试输出写得不清楚时它会改错地方；
+    没有第二视角，错了会一直错。省一次模型调用，但可能多跑几轮。
+    """
+    return bool((load().get('defaults') or {}).get('reviewSelf') or False)
+
+
+def set_review_self(on):
+    cfg = load()
+    cfg.setdefault('defaults', {})['reviewSelf'] = bool(on)
+    save(cfg)
+    return True, '自我迭代模式已%s' % ('开启' if on else '关闭')
+
+
 def timeout(name):
     cfg = load()
     return (cfg.get('timeouts') or {}).get(name) or DEFAULTS['timeouts'].get(name, 300)

@@ -332,6 +332,15 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:
                     self._json({'ok': False, 'msg': str(e)[:120]}, 500)
                 return
+            if self.path.startswith('/api/review-self'):
+                try:
+                    import orch_config as _c
+                    ok, msg = _c.set_review_self(bool(data.get('self')))
+                    self._json({'ok': ok, 'msg': msg,
+                                'self': _c.review_self() if ok else None})
+                except Exception as e:
+                    self._json({'ok': False, 'msg': str(e)[:120]}, 500)
+                return
             if self.path.startswith('/api/models/add'):
                 ok, msg = omod.add_model(
                     desc=data.get('provider', ''),
@@ -521,6 +530,13 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 import orch_config as _c
                 self._json({'ok': True, 'mode': _c.context_mode()})
+            except Exception as e:
+                self._json({'ok': False, 'msg': str(e)[:120]}, 500)
+            return
+        if self.path.startswith('/api/review-self'):
+            try:
+                import orch_config as _c
+                self._json({'ok': True, 'self': _c.review_self()})
             except Exception as e:
                 self._json({'ok': False, 'msg': str(e)[:120]}, 500)
             return

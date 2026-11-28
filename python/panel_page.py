@@ -163,6 +163,36 @@ PAGE = r'''<!DOCTYPE html>
         注：任务之间本来就是新会话 —— 每派一件工作都是独立进程，
         做完自动干净开始，不用切换。
       </div>
+    </div>
+
+    <!-- 自我迭代模式开关（2026-11-28，府主要求放在 UI 里；默认关闭） -->
+    <div class="card" style="padding:14px 18px;margin:12px 0">
+      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+        <span style="font-size:13px;color:#b6bdcb">自我迭代</span>
+        <div id="self-switch" style="display:flex;gap:0;border:1px solid var(--line);
+             border-radius:8px;overflow:hidden">
+          <button class="self-btn" data-on="false"
+                  style="border:0;background:none;color:#8b93a5;font:12px system-ui;
+                         padding:7px 14px;cursor:pointer;transition:all .15s">
+            关闭（默认）
+          </button>
+          <button class="self-btn" data-on="true"
+                  style="border:0;border-left:1px solid var(--line);background:none;
+                         color:#8b93a5;font:12px system-ui;padding:7px 14px;
+                         cursor:pointer;transition:all .15s">
+            开启
+          </button>
+        </div>
+        <span id="self-msg" style="font-size:11px;color:#5a6273"></span>
+      </div>
+      <div style="margin-top:6px;font-size:11px;color:#5a6273;line-height:1.7">
+        <b>默认关闭，需要时才开。</b>
+        开 = 不叫评审员，把<b>测试输出原文</b>交给写代码的模型自己判断怎么改
+        （省一次模型调用，但可能多跑几轮）。<br>
+        关 = 叫第二个模型当评审员，给它另一双眼睛看问题。<br>
+        ⚠ 只有你**测试输出写得很清楚**时，开启才有意义 ——
+        输出模糊（<code>FAILED test_edge_case</code>）它会改错地方。
+      </div>
       <div id="mode-desc" style="margin-top:8px;font-size:12px;
            color:#8b93a5;line-height:1.65"></div>
     </div>
@@ -397,6 +427,42 @@ async function loadMode() {
 }
 
 function renderMode(mode) {
+  // ── 自我迭代开关（2026-11-28，府主要求放在 UI 里；默认关闭）──
+  async function loadSelf() {
+    try {
+      const r = await fetch('/api/review-self')
+      const d = await r.json()
+      if (d.ok) paintSelf(d.self)
+    } catch (e) { /* 旧版面板没有这个端点，忽略 */ }
+  }
+  
+  function paintSelf(on) {
+    document.querySelectorAll('.self-btn').forEach(btn => {
+      const active = (btn.dataset.on === 'true') === !!on
+      btn.style.background = active ? 'var(--accent)' : 'none'
+      btn.style.color = active ? '#fff' : '#8b93a5'
+    })
+    const m = document.getElementById('self-msg')
+    if (m) m.textContent = on ? '已开启（走自我迭代）' : '已关闭（叫评审员）'
+  }
+  
+  document.querySelectorAll('.self-btn').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const want = btn.dataset.on === 'true'
+      try {
+        const r = await fetch('/api/review-self', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ self: want }),
+        })
+        const d = await r.json()
+        if (d.ok) paintSelf(d.self)
+        else alert(d.msg || '设置失败')
+      } catch (e) { alert('设置失败：' + e) }
+    })
+  })
+  loadSelf()
+  
   document.querySelectorAll('.mode-btn').forEach(b => {
     const on = b.getAttribute('data-mode') === mode;
     b.style.background = on ? '#3a2f6b' : 'none';

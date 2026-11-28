@@ -1160,7 +1160,7 @@ lib/
     agent.js        ~110 行  orch_agent
     dispatch.js     ~110 行  orch_dispatch
     check.js        ~115 行  orch_check / orch_pipeline
-    review.js        ~90 行  orch_review
+    review.js        ~126 行  orch_review
     vision.js        ~80 行  orch_vision
     gate.js          ~80 行  orch_gate
     route.js         ~70 行  orch_route

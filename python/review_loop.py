@@ -267,6 +267,35 @@ def _install_usage_exit():
 _TRACKER = [None]
 
 
+def _format_self_feedback(tout, impl_ok, impl_msg):
+    """自我迭代的反馈：**只给事实，不给建议**。
+
+    ★ 为什么「不给建议」：
+      给了建议就等于替它想了。自我迭代的全部意义是
+      「它自己看输出、自己判断」—— 如果我在格式里写「你应该改 X」，
+      那和叫 B 评审是一回事，只是换了个措辞。
+
+    返回的文本只包含：
+      · 测试的原始输出（stdout + stderr）
+      · 或者「你的代码跑不起来」这个事实 + 错误信息
+      · 一句「自己判断」，**不提示往哪儿看**
+    """
+    if not impl_ok:
+        return (
+            '你的代码**跑不起来**（不是测试失败，是连 import / 执行都不行）：\n'
+            '```\n%s\n```\n\n'
+            '请自己判断问题在哪。'
+            % (impl_msg or '（没有错误信息）')[:3000]
+        )
+    return (
+        '这是你的代码跑测试的完整输出：\n'
+        '```\n%s\n```\n\n'
+        '请自己判断问题在哪、怎么改。'
+        '不要问「是不是该改 X」—— 你自己决定。'
+        % (tout or '（测试没有输出）')[:3000]
+    )
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--task', default=None)
@@ -274,6 +303,12 @@ def main():
     ap.add_argument('--a', default='provider:model')
     ap.add_argument('--b', default='provider:strong-model')
     ap.add_argument('--rounds', type=int, default=3)
+    ap.add_argument('--self', dest='self_mode', action='store_true',
+                    help='自我迭代模式（默认关闭）：不叫 B 评审员，'
+                         '把**测试输出原文**交给 A 自己判断怎么改。'
+                         '⚠ 测试输出写得不清楚时它会改错地方；'
+                         '没有第二个视角，错了会一直错。'
+                         '**只在需要时开**（省一次模型调用，但可能多跑几轮）。')
     ap.add_argument('--tag', default=None)
     ap.add_argument('--test', default='test_add.py', help='裁判用的测试文件（在 lab 目录下）')
     ap.add_argument('--impl', default='add', help='被测模块名（决定写哪个 .py 文件）')
@@ -396,21 +431,48 @@ def main():
             print('✓ 第 %d 轮测试通过' % rnd)
             break
 
-        # --- B 独立审阅（只看任务 + 产物 + 测试输出） ---
-        b_prompt = (
-            '你是严苛的评审员。下面有一个任务、一份实现和它跑测试的输出。\n\n'
-            '任务：%s\n\n实现（%s.py）：\n```python\n%s\n```\n\n'
-            '测试输出：\n```\n%s\n```\n\n'
-            '请只列出**具体的、可执行的**缺陷，每条一行，格式：\n'
-            '- [严重度 high/med/low] 位置 → 问题 → 期望是什么\n'
-            '不要评价作者，不要猜测动机，不要给鼓励。最多 6 条。'
-            % (a.task, a.impl, code, tout[:2500])
-        )
-        b_out = call_model(bp_, bm, b_prompt, tag='%s_b%d' % (tag, rnd),
-                           max_tokens=1500)
-        st.emit('review', agent='B: ' + bm, step=rnd, text=b_out[:3000])
-        feedback = b_out
-        print('第 %d 轮：测试失败，已取得评审意见' % rnd)
+        # --- 反馈：两种模式 ---
+        #
+        # ★ 2026-11-28 加 --self（府主的需求）：
+        #
+        #   原来只有一种：叫 B（另一个模型）审视一遍，把它的**主观意见**给 A。
+        #   现在多一种：**不叫 B，直接把测试输出原文给 A**，让它自己判断。
+        #
+        #   区别在这：
+        #     B 给的是「[high] L3 → 少了边界检查 → 应该 if not x: return」
+        #       ↑ 那是**另一个模型的判断**，可能对也可能偏
+        #     --self 给的是「FAILED test_empty_input: IndexError: list index out of range」
+        #       ↑ 那是**机器判定的事实**，没什么可争的
+        #
+        #   府主的原话：「把门卫那一栏控制的话，他是不是就变成自我迭代了？
+        #                 就是单纯返白返回。」
+        #   → 对，就是只返回结果，不给判断。
+        #
+        #   ⚠ 默认关闭。理由（写进 --self 的 help 里了）：
+        #     测试输出写得不清楚时它会改错地方；没有第二视角，错了会一直错。
+        if a.self_mode:
+            feedback = _format_self_feedback(tout, _impl_ok,
+                                             _impl_msg if not _impl_ok else '')
+            st.emit('self_feedback', agent='A(self): ' + am, step=rnd,
+                    text=feedback[:2500])
+            print('第 %d 轮：测试失败，已把测试输出交给 A 自己判断'
+                  '（--self 模式，没叫评审员）' % rnd)
+        else:
+            # --- B 独立审阅（只看任务 + 产物 + 测试输出） ---
+            b_prompt = (
+                '你是严苛的评审员。下面有一个任务、一份实现和它跑测试的输出。\n\n'
+                '任务：%s\n\n实现（%s.py）：\n```python\n%s\n```\n\n'
+                '测试输出：\n```\n%s\n```\n\n'
+                '请只列出**具体的、可执行的**缺陷，每条一行，格式：\n'
+                '- [严重度 high/med/low] 位置 → 问题 → 期望是什么\n'
+                '不要评价作者，不要猜测动机，不要给鼓励。最多 6 条。'
+                % (a.task, a.impl, code, tout[:2500])
+            )
+            b_out = call_model(bp_, bm, b_prompt, tag='%s_b%d' % (tag, rnd),
+                               max_tokens=1500)
+            st.emit('review', agent='B: ' + bm, step=rnd, text=b_out[:3000])
+            feedback = b_out
+            print('第 %d 轮：测试失败，已取得评审意见' % rnd)
     else:
         # 轮次跑满仍没过测试 → unresolved（目标里定名的就是它）
         # 语义：给了 N 轮机会，测试始终没过，状态"没了结"，不是"跑崩了"
