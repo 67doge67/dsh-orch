@@ -460,15 +460,42 @@ def run_chain(task, workdir, verify_spec=None,
         rv = step_review(task, workdir, model=review_model)
         chain.append(rv)
 
-    # ⑦ 判定
+    # ⑦ 判定（2026-11-28 修：区分四种情况，不要都归成「验收器坏了」）
+    #
+    # 跨机器测试暴露的 bug：
+    #   没给验收命令（kind=no_verify）被说成「验收器坏了」—— 这是错的。
+    #   用户没给验收 ≠ 验收器有问题。
+    #
+    # 四种情况：
+    #   verified_pass  → 通过
+    #   verified_fail  → 活没干好（验收器正常）
+    #   no_verify      → 你没给验收命令
+    #   verifier_bad   → 验收器真的坏了（跑不起来/超时/被篡改）
     status = final.get('status') or 'unverified'
+    kind = final.get('kind')
+
     if status == 'verified_pass':
         verdict = ('升级后通过（%s → %s）' % (model1, used_fallback)
                    if escalated else '验收通过')
     elif status == 'verified_fail':
         verdict = '活没干好（验收器正常执行，退出码 %s）' % final.get('exit_code')
+    elif kind == 'no_verify':
+        verdict = ('派活执行了，但你没给验收命令 —— 没法判定做没做完。\n'
+                   '  → 加 --verify（可自动验收的话），或者自己看产物')
+    elif kind == 'verifier_bad' and final.get('unverified_reason') == 'verifier_tampered':
+        verdict = ('验收器被改过（%s）—— 结果不可信，不是产物的问题'
+                   % (final.get('tamper_stage') or '?'))
     else:
-        verdict = '验收器坏了 —— 不是产物的问题：%s' % (final.get('reason') or '')
+        verdict = ('验收器坏了 —— 不是产物的问题：%s'
+                   % (final.get('reason') or final.get('error') or '未知'))
+
+    # 额外说明：派活本身失败了（不管验收结果如何，这点要说清）
+    agent_failed = []
+    for st in chain:
+        if st.get('step') == 'agent' and not st.get('ok'):
+            agent_failed.append(st.get('error') or st.get('stop_reason') or '?')
+    if agent_failed:
+        verdict += '\n  ⚠ 派活本身也失败了：%s' % ', '.join(set(agent_failed))
 
     return {
         'status': status,
