@@ -38,8 +38,8 @@ r"""orch_chain.py —— 事件链：一条完整的「派活 → 验收 → 判
     }
 
 用法：
-    python orch_chain.py --task "写 calc.py" --workdir D:/work \
-        --verify '["python","D:/checks/verify.py","D:/work"]'
+    python orch_chain.py --task "写 calc.py" --workdir <工作目录> \
+        --verify '["python","<验收脚本>","<工作目录>"]'
 """
 
 import argparse
@@ -407,7 +407,18 @@ def main():
         print()
         print('  总用时 %.1f 秒' % (result.get('total_seconds') or 0))
 
-    return 0 if result.get('status') != 'error' else 1
+    # 退出码语义和 orch_deliver.py 保持一致（2026-11-28）：
+    #   0 = verified_pass   1 = verified_fail   3 = unverified   2 = 参数/环境错
+    # 为什么必须一致：index.js 的 finishProcess 靠 okCodes 判断，
+    # 两个脚本语义不同会让上层误判。
+    st = result.get('status')
+    if st == 'verified_pass':
+        return 0
+    if st == 'verified_fail':
+        return 1
+    if st == 'unverified':
+        return 3
+    return 2
 
 
 if __name__ == '__main__':
