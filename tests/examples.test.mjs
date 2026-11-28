@@ -28,13 +28,34 @@ function makeFakeCtx() {
   return { ctx, registered }
 }
 
+// 契约要验「全部 11 个工具」，但 2026-11-28 之后默认只注册 3 个。
+// 所以这里造临时 DSH_HOME + 全开配置，跑完恢复。
+// （CI 挂了三次才发现：本地有自己的 orch-config.json 全开，所以看不出来）
+const ALL_TOOLS = ['dispatch', 'review', 'agent', 'many', 'models',
+  'gate', 'route', 'vision', 'deliver', 'check', 'pipeline']
+
 async function loadTools() {
-  const entry = pathToFileURL(path.join(PKG_ROOT, 'lib', 'index.js')).href
-  const mod = await import(entry)
-  const plugin = mod.default || mod
-  const { ctx, registered } = makeFakeCtx()
-  plugin.apply(ctx)
-  return registered
+  const os = await import('node:os')
+  const savedHome = process.env.DSH_HOME
+  const tmpHome = fs.mkdtempSync(os.tmpdir() + '/orch-examples-')
+  fs.mkdirSync(tmpHome + '/tools', { recursive: true })
+  fs.writeFileSync(tmpHome + '/tools/llm_chat.py', '# fake\n')
+  fs.writeFileSync(tmpHome + '/orch-config.json',
+    JSON.stringify({ tools: { enabled: ALL_TOOLS } }, null, 2))
+  process.env.DSH_HOME = tmpHome
+
+  try {
+    const entry = pathToFileURL(path.join(PKG_ROOT, 'lib', 'index.js')).href
+    const mod = await import(entry)
+    const plugin = mod.default || mod
+    const { ctx, registered } = makeFakeCtx()
+    plugin.apply(ctx)
+    return registered
+  } finally {
+    if (savedHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = savedHome
+    try { fs.rmSync(tmpHome, { recursive: true, force: true }) } catch (e) {}
+  }
 }
 
 // 样例里的「元字段」—— 这些**不是调用参数**，walk 时不该当成参数名检查

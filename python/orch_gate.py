@@ -90,7 +90,30 @@ def _slot_fallback():
         return 'your-strong-model'
 
 
-DEFAULT_GATEKEEPER = _slot_model()
+# ⚠ 不要在模块级求值（2026-11-28 修）：
+#   _slot_model() 在槽位没配时会抛 SlotNotConfigured，
+#   模块级求值 → import 就崩 → --help 也崩 → CI 红。
+#   改成懒加载：用的时候再取。
+def _default_gatekeeper():
+    """取 gatekeeper 槽位的模型（懒加载，槽位没配会抛）。"""
+    return _slot_model()
+
+
+# 兼容老代码：需要「默认评审员」的地方改成调 _default_gatekeeper()
+# （下面三处已经改了）
+
+
+def _safe_slot_model():
+    """取 gatekeeper 槽位；没配就返回 None（不抛）。
+
+    为什么要有这个：--help 和 cheap 判断不该因为「槽位没配」而崩。
+    """
+    try:
+        return _slot_model()
+    except Exception:
+        return None
+
+
 
 
 import hashlib
@@ -241,7 +264,7 @@ def parse_verdict(text):
     return 'unsure', '评审员没说清结论'
 
 
-def call_gatekeeper(artifact_text, purpose, model=DEFAULT_GATEKEEPER,
+def call_gatekeeper(artifact_text, purpose, model=None,
                     timeout=600, extra_context=''):
     """起一个新会话当评审员。返回 (ok, text, err, seconds)。"""
     prompt = load_prompt()
@@ -320,7 +343,7 @@ def main():
     ap = argparse.ArgumentParser(description='评审员（门卫）—— 起一个新会话检查产物')
     ap.add_argument('--artifact', required=True, help='要评审的文件或目录')
     ap.add_argument('--purpose', required=True, help='这段产物该干什么（不知道就没法判）')
-    ap.add_argument('--model', default=DEFAULT_GATEKEEPER, help='评审员模型')
+    ap.add_argument('--model', default=None, help='评审员模型（默认取 gatekeeper 槽位）')
     ap.add_argument('--context', default='', help='额外背景')
     ap.add_argument('--timeout', type=int, default=None,
                     help='超时秒数。默认 Opus 600 / cheap 120')
@@ -334,7 +357,13 @@ def main():
     # --cheap 用便宜快的（2 秒级）；默认用 Opus（140 秒级，但判断更准）
     # ⚠ 必须判断「用户有没有显式给 --model」—— a.model 的默认值不是空，
     #   写成 `a.model = a.model or 'qwen-max'` 永远不生效（实测踩过）。
-    if a.cheap and a.model == DEFAULT_GATEKEEPER:
+    # 没显式给 model → 取槽位（这里才可能抛 SlotNotConfigured）
+    if a.model is None:
+        a.model = _safe_slot_model()
+        if a.model is None:
+            _cfg.require_slot('gatekeeper')    # 抛，带清晰提示
+
+    if a.cheap and (a.model is None or a.model == _safe_slot_model()):
         # 用「分诊」槽位里坐着的人（要快不要聪明）
         try:
             import orch_slots

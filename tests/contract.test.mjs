@@ -90,21 +90,51 @@ function makeFakeCtx() {
 // ---------------------------------------------------------------------------
 // 加载插件并收集注册
 // ---------------------------------------------------------------------------
+// 契约测试要验「11 个工具全部注册」，但 2026-11-28 之后默认只注册 3 个
+// （tools.enabled 默认 deliver/agent/vision）。
+// 所以这里先造一个临时 DSH_HOME + 全开配置，跑完恢复。
+//
+// ⚠ 这段是 2026-11-28 加的：CI 挂了三次才发现 —— 我改了默认行为，
+//    测试还断言 11 个，本地因为有自己的 orch-config.json（全开）所以看不出来。
+const ALL_TOOLS = ['dispatch', 'review', 'agent', 'many', 'models',
+  'gate', 'route', 'vision', 'deliver', 'check', 'pipeline']
+
 async function loadTools() {
-  // Windows 上 import() 必须用 file:// URL，不能直接吃绝对路径
-  const entry = pathToFileURL(path.join(PKG_ROOT, 'lib', 'index.js')).href
-  const mod = await import(entry)
-  const plugin = mod.default || mod
-  const { ctx, registered } = makeFakeCtx()
+  const fs = await import('node:fs')
+  const os = await import('node:os')
 
-  assert.equal(typeof plugin.apply, 'function', '插件必须导出 apply(ctx)')
-  plugin.name && assert.equal(typeof plugin.name, 'string', '插件 name 应该是字符串')
+  // 造临时 DSH_HOME，写全开配置
+  const savedHome = process.env.DSH_HOME
+  const tmpHome = fs.mkdtempSync(os.tmpdir() + '/orch-contract-')
+  fs.mkdirSync(tmpHome + '/tools', { recursive: true })
+  fs.writeFileSync(tmpHome + '/tools/llm_chat.py', '# fake\n')
+  fs.writeFileSync(tmpHome + '/orch-config.json',
+    JSON.stringify({ tools: { enabled: ALL_TOOLS } }, null, 2))
+  process.env.DSH_HOME = tmpHome
 
-  plugin.apply(ctx)
+  try {
+    // Windows 上 import() 必须用 file:// URL，不能直接吃绝对路径
+    const entry = pathToFileURL(path.join(PKG_ROOT, 'lib', 'index.js')).href
+    const mod = await import(entry)
+    const plugin = mod.default || mod
+    const { ctx, registered } = makeFakeCtx()
 
-  // 有些注册可能通过 makeCheckTool 这类工厂，最终也调 ctx.tools.register
-  // 所以 registered 里应该已经有全部 10 个
-  return registered
+    assert.equal(typeof plugin.apply, 'function', '插件必须导出 apply(ctx)')
+    plugin.name && assert.equal(typeof plugin.name, 'string', '插件 name 应该是字符串')
+
+    plugin.apply(ctx)
+
+    // 有些注册可能通过 makeCheckTool 这类工厂，最终也调 ctx.tools.register
+    // 所以 registered 里应该有全部 11 个（因为配置全开了）
+    return registered
+  } finally {
+    // 恢复 + 清理
+    if (savedHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = savedHome
+    try {
+      fs.rmSync(tmpHome, { recursive: true, force: true })
+    } catch (e) { /* 清不掉就算了 */ }
+  }
 }
 
 // ---------------------------------------------------------------------------
