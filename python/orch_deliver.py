@@ -318,6 +318,30 @@ def is_incomplete(stop_reason):
     return (stop_reason or '') in INCOMPLETE_STOP_REASONS
 
 
+def _parent_alive_pid(pid):
+    """这个 PID 还活着吗（用于决定要不要给 agent 传 --parent-pid）。"""
+    if not pid or pid <= 0:
+        return False
+    try:
+        if os.name == 'nt':
+            import ctypes
+            h = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
+            if not h:
+                return False
+            try:
+                code = ctypes.c_ulong()
+                if not ctypes.windll.kernel32.GetExitCodeProcess(
+                        h, ctypes.byref(code)):
+                    return True
+                return code.value == 259      # STILL_ACTIVE
+            finally:
+                ctypes.windll.kernel32.CloseHandle(h)
+        os.kill(int(pid), 0)
+        return True
+    except Exception:
+        return False
+
+
 def run_attempt(model, task, workdir, max_seconds, allow, extra_argv=None,
                 min_seconds=0, timeout_pad=120, agent_script=None,
                 context_mode='fresh', status_id=None):
@@ -375,7 +399,23 @@ def run_attempt(model, task, workdir, max_seconds, allow, extra_argv=None,
     #
     #   orch_deliver 自己没法检测父进程（它阻塞在 subprocess.run 里）。
     #   但它**知道**自己的父 PID —— 把它传给 agent，让 agent 一起看着。
-    argv += ['--parent-pid', str(os.getppid())]
+    # ★ 2026-11-29 修（async 模式实测暴露的）：
+    #
+    #   原来无条件传 --parent-pid str(os.getppid()) —— 让 agent 检查「祖父」。
+    #
+    #   但 async 模式下：父进程**按设计立刻退出**（它是 detached 的），
+    #   于是 agent 一起来就看到「祖父没了」→ stop_reason=parent_gone
+    #   → 轮数 0 → 任务立刻死。实测日志：
+    #       执行 exit=0 停止原因=parent_gone 轮数=0 用时=0.2s
+    #
+    #   修法：async 子进程不传 --parent-pid。
+    #   agent 仍然会检查它**自己的父**（_ORIG_PPID = async 子进程）——
+    #   那才是它真正的「上级」，保护不减。
+    #
+    #   判断依据：父进程还活着才传（async 的父已经退了 → 不传）
+    _ppid = os.getppid()
+    if _ppid and _ppid > 1 and _parent_alive_pid(_ppid):
+        argv += ['--parent-pid', str(_ppid)]
     if min_seconds:
         argv += ['--min-seconds', str(min_seconds)]
     if extra_argv:
@@ -519,6 +559,127 @@ from orch_verify import (          # noqa: F401  (re-export, 故意不直接用)
     verify_with_tamper_check,
 )
 
+def run_async_mode(a):
+    """async 模式：登记 + 起独立子进程 + 立刻返回 job_id。
+
+    设计要点（SOL 判断 4）：
+      子进程跑的还是**原来那套 sync 逻辑**（三层阻塞照旧）。
+      变的只有「谁在这里等」：sync = 父进程等，async = 子进程等。
+      所以执行 / 验收 / 取消逻辑**完全共用**。
+    """
+    # ---- ① 检查 allowAsync（默认关闭 = 保守）----
+    allowed = getattr(a, 'allow_async', False)
+    if not allowed:
+        try:
+            import orch_config as _c
+            allowed = (((_c.load().get('defaults') or {})
+                        .get('allowAsync')) is True)
+        except Exception:
+            allowed = False
+    if not allowed:
+        print('拒绝：async 模式没开。')
+        print('  到 orch-config.json 设 "defaults": {"allowAsync": true}，')
+        print('  或者在面板「设置」页打开「允许异步派活」。')
+        print('  ★ 默认关闭是故意的：异步会打破「派出去的活和这轮对话共同存亡」。')
+        return 2
+
+    if not _ost:
+        print('拒绝：orch_status 没加载，async 模式需要它记 job_id。')
+        return 2
+
+    # ---- ② 父进程先登记 ----
+    workdir = os.path.normpath(os.path.abspath(a.workdir))
+    os.makedirs(workdir, exist_ok=True)
+    tid = _ost.begin('deliver', a.model, a.task or '', workdir)
+    _ost.set_state(tid, 'queued', note_text='async 已登记，等子进程接管')
+
+    # ---- ③ 拼子进程参数 ----
+    child_argv = [sys.executable, os.path.abspath(__file__)]
+    for key, val in (('--task', a.task), ('--task-file', a.task_file),
+                     ('--model', a.model), ('--workdir', a.workdir),
+                     ('--deliverable', a.deliverable),
+                     ('--verify-file', a.verify_file),
+                     ('--verify', a.verify),
+                     ('--fallback-model', a.fallback_model),
+                     ('--agent-script', a.agent_script)):
+        if val:
+            child_argv += [key, str(val)]
+    child_argv += ['--max-seconds', str(a.max_seconds)]
+    if getattr(a, 'min_seconds', 0):
+        child_argv += ['--min-seconds', str(a.min_seconds)]
+    child_argv += ['--max-attempts', str(a.max_attempts)]
+    child_argv += ['--verify-timeout', str(a.verify_timeout)]
+    if getattr(a, 'allow', None):
+        child_argv += ['--allow', a.allow]
+    if getattr(a, 'context_mode', None):
+        child_argv += ['--context-mode', a.context_mode]
+    # 子进程：sync + 接管 tid + 跳过 allowAsync
+    child_argv += ['--mode', 'sync', '--reuse-tid', tid, '--allow-async']
+
+    # ---- ④ 起子进程（detached）----
+    try:
+        try:
+            import orch_config as _ch
+            _home = _ch.DSH_HOME
+        except Exception:
+            _home = os.path.join(os.path.expanduser('~'), '.dsh')
+        _log_dir = os.path.join(_home, 'orch-async-logs')
+        os.makedirs(_log_dir, exist_ok=True)
+        _log_path = os.path.join(_log_dir, '%s.log' % tid)
+        _log = io.open(_log_path, 'w', encoding='utf-8')
+        _kw = {}
+        if os.name == 'nt':
+            # DETACHED_PROCESS(0x8) | CREATE_NEW_PROCESS_GROUP(0x200)
+            _kw['creationflags'] = 0x00000008 | 0x00000200
+        else:
+            _kw['start_new_session'] = True
+        _child = subprocess.Popen(child_argv, stdout=_log,
+                                  stderr=subprocess.STDOUT,
+                                  env=build_env(), cwd=workdir, **_kw)
+    except Exception as _e:
+        _ost.set_state(tid, 'failed', conclusion='unverified',
+                       note_text='async 子进程起不来：%s' % str(_e)[:100])
+        _ost.finish(tid, 'error', note_text='async 启动失败')
+        print('拒绝：async 子进程起不来（%s: %s）'
+              % (type(_e).__name__, str(_e)[:160]))
+        return 2
+
+    # ---- ⑤ 更新状态（记子进程 pid）----
+    try:
+        with _ost._file_lock():
+            _d = _ost._read()
+            if tid in (_d.get('tasks') or {}):
+                _d['tasks'][tid]['pid'] = _child.pid
+                _d['tasks'][tid]['state'] = 'running'
+                _d['tasks'][tid]['notes'] = (
+                    (_d['tasks'][tid].get('notes') or [])
+                    + [{'at': _ost._now(),
+                        'text': 'async 子进程 pid=%d，日志 %s'
+                                % (_child.pid, _log_path)}])
+                _ost._write(_d)
+    except Exception as _e2:
+        sys.stderr.write('[orch_deliver] 提示：async 状态更新失败（%s）\n'
+                         % str(_e2)[:100])
+
+    # ---- ⑥ 立刻返回 ----
+    if getattr(a, 'json', False):
+        print(json.dumps({'ok': True, 'mode': 'async', 'job_id': tid,
+                          'pid': _child.pid, 'workdir': workdir,
+                          'log': _log_path}, ensure_ascii=False))
+    else:
+        print('=' * 66)
+        print('  async 模式：已派出，不阻塞')
+        print('=' * 66)
+        print('  job_id : %s' % tid)
+        print('  子进程 : pid=%d' % _child.pid)
+        print('  日志   : %s' % _log_path)
+        print()
+        print('  ★ 它**不会**自动回到这个对话'
+              '（DSH 没有「完成即唤醒」的 API）。')
+        print('    稍后自己看面板，或让调度定期检查。')
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(
         description='带验收合同的一次失败升级闭环')
@@ -568,6 +729,14 @@ def main():
                     choices=['fresh', 'continue'],
                     help='任务内部的对话粒度。continue（默认）=连贯；fresh=每轮清空。'
                          '任务之间本来就是新会话，不用切。')
+    ap.add_argument('--mode', choices=['sync', 'async'], default='sync',
+                    help='sync（默认）= 阻塞等到三态结论；'
+                         'async = 立刻返回 job_id，后台跑。'
+                         'async 需要 orch-config.json 的 allowAsync=true。')
+    ap.add_argument('--reuse-tid', default=None,
+                    help='（内部用）接管已 begin() 的任务 id')
+    ap.add_argument('--allow-async', action='store_true',
+                    help='（内部用）子进程跳过 allowAsync 检查')
     ap.add_argument('--agent-script', default='',
                     help='用哪个 agent 脚本执行（默认 orch_agent.py）。'
                          '测试时换成替身可以做确定性故障注入。')
@@ -582,6 +751,13 @@ def main():
     if not a.task:
         print('ERR 要 --task 或 --task-file', file=sys.stderr)
         return 2
+
+    # ★ 2026-11-29：async 模式分流。
+    #   放在这里（而不是 parse_args 之后）是因为：
+    #   a.task 要等到 --task-file 读完之后才有值。
+    #   子进程跑的还是下面那套 sync 逻辑（三层阻塞照旧）。
+    if getattr(a, 'mode', 'sync') == 'async':
+        return run_async_mode(a)
     if a.verify_file:
         if not os.path.exists(a.verify_file):
             print('ERR 找不到验收命令文件：%s' % a.verify_file, file=sys.stderr)
@@ -991,7 +1167,9 @@ def main():
             print('            验收   %s%s' % (
                 vf['status'],
                 ('（%s）' % vf['reason']) if vf['reason'] else ''))
-            if vf['stdout'].strip():
+            # ★ 2026-11-29：跳过验收时 vf 里没有 stdout 字段
+            #   （原来直接 vf['stdout'] → KeyError，整个进程崩掉）
+            if (vf.get('stdout') or '').strip():
                 tail = vf['stdout'].strip().split('\n')[-3:]
                 for l in tail:
                     print('                   | ' + l[:90])

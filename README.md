@@ -1614,7 +1614,7 @@ lib/
 python/
   orch_env.py      ~330 行  所有脚本共享的底层（见下）
   orch_verify.py   ~860 行  验收器的一切（隔离/快照/防篡改/三态）
-  orch_deliver.py  ~1041 行  派活 + 升级 + 主流程（原 1715 行）
+  orch_deliver.py  ~1274 行  派活 + 升级 + 主流程（原 1715 行）
   orch_agent.py   ~1250 行  agent 循环（1170 行时 exec_tool 拆成 5 个函数）
   orch_judge.py   ~1010 行  主持模型判断 + 沉淀库 + 四指标
   orch_chain.py    ~815 行  事件链（repo → route → agent → check → retry → review）

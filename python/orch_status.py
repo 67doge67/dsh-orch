@@ -199,7 +199,7 @@ def pid_alive(pid):
         return True
 
 
-def cleanup_abandoned(max_age_seconds=0):
+def cleanup_abandoned(max_age_seconds=0, true_grace=60):
     """把「进程已经不在」的在跑任务标成 abandoned。
 
     ★ 为什么要这个（2026-11-29，SOL 步骤 4）：
@@ -231,7 +231,42 @@ def cleanup_abandoned(max_age_seconds=0):
                 continue          # 老任务，没记 pid → 不动
             if pid_alive(pid):
                 continue          # 还活着 → 不动
-            # 可选：只清超过某年龄的（默认 0 = 全清）
+
+            # ★★ 2026-11-29 修（async 模式实测暴露的竞态）：
+            #
+            #   进程刚退出，但**它可能还没来得及 finish()** ——
+            #   async 子进程跑完 → 退出 → finish() 写状态。
+            #   如果清理在「退出之后、finish() 之前」这个窗口里跑，
+            #   就会把一个**成功完成**的任务误标成 abandoned。
+            #
+            #   实测：async 任务日志里明明是 verified_pass，
+            #        但 status 里变成了 abandoned / unverified。
+            #        就是面板的 /api/status 每轮都调 cleanup_abandoned 撞上的。
+            #
+            #   修法：加**宽限期**（默认 60 秒）。
+            #   pid 刚死不到 60 秒 → 再等等（它可能在写收尾状态）。
+            #   超过 60 秒还没 finish() → 那才是真的僵尸。
+            #   ★ 注意：这里不能用 for + continue ——
+            #     continue 跳的是**内层 for**，不是外层任务循环（我第一版就这么写错了）。
+            #     用明确的 _too_new 标志。
+            if true_grace > 0:
+                import datetime as _dt2
+                _too_new = False
+                for _k in ('state_at', 'started'):
+                    _ts = t.get(_k) or ''
+                    if not _ts:
+                        continue
+                    try:
+                        _t0 = _dt2.datetime.strptime(_ts, '%Y-%m-%dT%H:%M:%S')
+                        if now - _t0.timestamp() < true_grace:
+                            _too_new = True
+                        break
+                    except Exception:
+                        continue
+                if _too_new:
+                    continue      # ← 这才是跳过**这个任务**
+
+            # 可选：只清超过某年龄的
             if max_age_seconds:
                 started = t.get('started') or ''
                 try:
