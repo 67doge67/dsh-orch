@@ -532,6 +532,30 @@ class Handler(BaseHTTPRequestHandler):
                                 'msg': '写取消标记失败：%s' % str(_e)[:120]}, 500)
                     return
 
+                # ★ 2026-11-29（SOL 步骤 4）：
+                #   「停止请求先进入 cancelling，确认本地进程树退出后才显示 cancelled」
+                #
+                #   现在：点了停止 → state='cancelling'（面板显示「正在停」）
+                #   agent 收到标记 → 下一轮 break → finish('cancelled')
+                #   → state 变成 'cancelled'（这才叫真的停了）
+                #
+                #   ★ 关键：这里**不**把 state 直接设成 cancelled ——
+                #     「请求了」不等于「停了」。
+                #     而且 set_state 的条件更新规则会拒绝「终态改非终态」，
+                #     所以如果任务刚好在这一瞬间完成了，取消请求会被拒（正确）。
+                _ok_c, _msg_c = _st_c.set_state(
+                    _cid, 'cancelling',
+                    note_text='用户点了停止（等 agent 收尾）')
+                if not _ok_c:
+                    # 任务可能刚好完成了 —— 说明清楚，但不算错误
+                    self._json({
+                        'ok': True, 'id': _cid, 'first': bool(_first),
+                        'cancelling': False,
+                        'msg': '取消标记已写，但状态改不动（%s）——'
+                               '可能这个任务刚完成。' % _msg_c,
+                    })
+                    return
+
                 _st_c.mark_cancel_requested(_cid)
 
                 self._json({

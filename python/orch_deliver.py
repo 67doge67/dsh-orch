@@ -1263,7 +1263,11 @@ def main():
     if _ost and _tid:
         try:
             _map = {'verified_pass': 'pass', 'verified_fail': 'fail',
-                    'unverified': 'unverified'}
+                    'unverified': 'unverified',
+                    # ★ 2026-11-29：用户主动停 → status='cancelled'
+                    #   （原来会落到 get(..., 'error') → 显示成「出错」，
+                    #    但它不是出错，是用户主动停的）
+                    'cancelled': 'cancelled'}
             # ★ 2026-11-29：进终态（SOL 要求 state 和 conclusion 分开）
             #
             # ★ 检查返回值 —— 原来这里（和 finish 一起）裹在 `except: pass` 里，

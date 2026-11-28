@@ -397,7 +397,9 @@ window.fetch = function (url, opts) {
 };
 const STATUS_TEXT = {
   running:'运行中', pass:'通过', fail:'失败', unverified:'未验证',
-  error:'出错', stale:'卡住'
+  error:'出错', stale:'卡住',
+  cancelling: '正在停',
+  cancelled: '已停止',
 };
 const STATUS_CLASS = {
   running:'run', pass:'ok', fail:'bad', unverified:'warn',
