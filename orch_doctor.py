@@ -141,6 +141,21 @@ def _run_py_test(rel_path, label, cat, timeout=300, quick=False):
         add(cat, label, True, 'UNKNOWN（没验成）：%s' % str(e)[:110])
 
 
+def check_chain_judge(quick=False):
+    """跑 tests/chain_judge.py，验「judge 崩了能降级」+「多任务汇总不错判」。
+
+    ★ 为什么这条重要（评估会议的原话）：
+        「不能因为第 1 条通过就判整个 pass」
+      这是拆分任务最容易犯的错 —— 把 all 写成 any。
+      而 orch_chain 的汇总正是靠这几个 if/elif 的**顺序**在保证语义：
+        all(pass) → pass
+        any(fail) → fail          （优先于 no_outsourcer）
+        any(no_out) → no_outsourcer
+        其他 → unverified
+    """
+    _run_py_test('tests/chain_judge.py', 'chain 汇总逻辑', '汇总逻辑', quick=quick)
+
+
 def check_judge_store(quick=False):
     """跑 tests/judge_store.py，验 judge 的沉淀库（判断记录）读写。
 
@@ -1247,6 +1262,7 @@ def main():
     check_key_file_content()
     check_tristate(quick=a.quick)
     check_judge_store(quick=a.quick)
+    check_chain_judge(quick=a.quick)
 
     if a.json:
         print(json.dumps(results, ensure_ascii=False, indent=2))
