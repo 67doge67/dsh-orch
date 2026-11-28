@@ -279,7 +279,7 @@ def parse_audit_from_stdout(stdout_text):
 
 def run_attempt(model, task, workdir, max_seconds, allow, extra_argv=None,
                 min_seconds=0, timeout_pad=120, agent_script=None,
-                context_mode='fresh'):
+                context_mode='fresh', status_id=None):
     """调 orch_agent.py 跑一轮，返回它的结构化报告 + 原始 stdout
 
     返回 dict：
@@ -319,6 +319,10 @@ def run_attempt(model, task, workdir, max_seconds, allow, extra_argv=None,
         '--audit-path', audit_path,
         '--context-mode', context_mode,   # fresh=每轮新开（省 token）/ continue=累积
     ]
+    # ★ 2026-11-28：把任务 id 传给 agent，让它能在主循环里检查「有没有人要停我」。
+    #   status_id 为 None 时**不加这个参数** —— 老行为完全不变。
+    if status_id:
+        argv += ['--status-id', str(status_id)]
     if min_seconds:
         argv += ['--min-seconds', str(min_seconds)]
     if extra_argv:
@@ -697,7 +701,7 @@ def main():
     m1 = a.model
     r1 = run_attempt(m1, a.task, workdir, a.max_seconds, a.allow,
                      agent_script=a.agent_script or None,
-                    context_mode=a.context_mode)
+                    context_mode=a.context_mode, status_id=_tid)
     r1['budget_seconds'] = a.max_seconds
     v1 = verify_with_tamper_check(a.verify, workdir, a.verify_timeout, verifier_snap,
                                   verify_before=True)
@@ -768,7 +772,7 @@ def main():
         )
         r2 = run_attempt(m2, task2, workdir, sec2, a.allow,
                          agent_script=a.agent_script or None,
-                    context_mode=a.context_mode)
+                    context_mode=a.context_mode, status_id=_tid)
         v2 = verify_with_tamper_check(a.verify, workdir, a.verify_timeout, verifier_snap,
                                       verify_before=True)
         r2['budget_seconds'] = sec2

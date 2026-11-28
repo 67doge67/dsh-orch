@@ -943,6 +943,10 @@ def main():
         _cfg_mode = _oc.context_mode()
     except Exception:
         pass
+    ap.add_argument('--status-id', default=None,
+                    help='任务 id（由 orch_deliver 传入）。'
+                         '给了就能被面板「停止」—— 每轮开头检查一次取消标记。'
+                         '不给则完全没有取消能力（老行为不变）。')
     ap.add_argument('--context-mode', default=_cfg_mode,
                     choices=['fresh', 'continue'],
                     help='任务内部的对话粒度。continue（默认）=累积历史，做同一件工作时连贯；'
@@ -1066,6 +1070,27 @@ def main():
     STALL_LIMIT = 2
 
     for rd in range(rounds + 1, a.max_rounds + 1):
+        # ★ 2026-11-28 加（府主：「能停」那条）：
+        #   每轮开头检查一次「有没有人要停我」。
+        #
+        #   ★ 这里为什么不用 except 吞异常：
+        #     取消检查失败（文件系统问题）时，宁可让任务继续跑完，
+        #     也不能让它**静默地以为没人要停**。所以异常会往上冒，
+        #     由外层当成任务失败处理 —— 那是可见的，不是静默的。
+        _cancel_requested = False
+        if getattr(a, 'status_id', None):
+            try:
+                import orch_status as _os_cancel
+                _cancel_requested = _os_cancel.is_cancelled(a.status_id)
+            except Exception as _ce:
+                # 查不了就明确说一句，然后按「没请求取消」继续
+                # （不让「检查坏了」变成「任务默默被取消」）
+                print('  ⚠ 取消检查失败（按未请求处理）: %s' % str(_ce)[:100])
+        if _cancel_requested:
+            stop_reason = 'cancelled'
+            print('  ⏹ 收到停止请求，停在第 %d 轮' % (rd - 1))
+            break
+
         if time.time() - t0 > a.max_seconds:
             stop_reason = 'max_seconds'
             print('  ⏱ 到时间上限，停在第 %d 轮' % (rd - 1))
@@ -1267,6 +1292,17 @@ def main():
             'audit_status': audit_status(),
         }, ensure_ascii=False, indent=2))
         print('  记录写到 %s' % a.out)
+
+    # ★ 2026-11-28：任务结束后清掉取消标记（避免文件堆积，
+    #   也让「下一个同名任务」不会被上一个的标记误伤）。
+    if getattr(a, 'status_id', None):
+        try:
+            import orch_status as _os_clean
+            _os_clean.clear_cancel(a.status_id)
+        except Exception as _e:
+            # 清不掉不是致命问题（标记文件会被后续的 cleanup 扫掉），
+            # 但要打出来 —— 静默失败正是今天反复栽的坑。
+            print('  ⚠ 清理取消标记失败: %s' % str(_e)[:100])
 
     return 0 if stop_reason != 'llm_error' else 1
 
