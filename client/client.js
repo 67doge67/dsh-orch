@@ -361,18 +361,50 @@ async function discoverPanelUrl() {
       }
 
  // ── 状态徽标（有任务在跑就脉冲 + 显示数量）──────────────
-      function refreshBadge() {  // 先确保 PANEL_URL 是对的（2026-11-28 评审指出）：
+      async function refreshBadge() {  // 先确保 PANEL_URL 是对的（2026-11-28 评审指出）：
   //   原来 refreshBadge 直接用模块级 PANEL_URL（初始 8765），
   //   而 discoverPanelUrl 是异步更新的 → 首次调用可能还在探 8765。
   //   同一个跨域问题，badge 说 unknown、iframe 说 offline，两处结论打架。
-  discoverPanelUrl().then(() => {
-    fetch(PANEL_URL + 'api/status', { cache: 'no-store' })
-      .then((r) => r.json())
-      .then((d) => { applyBadge(d) })
-      .catch(() => {
-        fab.dataset.online = 'unknown'
-      })
-  })
+  // ★ 2026-11-28 修（「面板没起来」的最后一层）：
+  //
+  //   原来这里 fetch 的是 `/api/status` —— **它要 X-Orch-Token**。
+  //   而 token 是服务端嵌进 panel_page.py 的 HTML 里的，
+  //   只有 iframe 里的页面拿得到。**外层这个 FAB 拿不到 token。**
+  //   → 永远 401 → catch → `data-online = 'unknown'`
+  //   → 用户看到 FAB 上永远没有状态、抽屉永远说「服务没起来」
+  //
+  //   现在改用 `/ping`（免 token，只回 {ok, port, running}）：
+  //     ok=true   → 面板在线，running 是正在跑的任务数
+  //     请求失败  → 面板真的没起来（这才是离线）
+  const u = await discoverPanelUrl()
+  if (!u) {
+    fab.dataset.online = '0'
+    fab.classList.remove('live')
+    fab.title = '编排面板（服务没起来）'
+    return
+  }
+  try {
+    const r = await fetch(u + 'ping', { cache: 'no-store' })
+    if (!r.ok) throw new Error('HTTP ' + r.status)
+    const d = await r.json()
+    const n = Number(d && d.running) || 0
+    fab.dataset.online = '1'
+    if (n > 0) {
+      fab.classList.add('live')
+      fab.title = '编排面板（' + n + ' 个任务在跑）'
+      const el = fab.querySelector('.n')
+      if (el) el.textContent = String(n)
+    } else {
+      fab.classList.remove('live')
+      fab.title = '编排面板（在线，没有任务在跑）'
+      const el = fab.querySelector('.n')
+      if (el) el.textContent = ''
+    }
+  } catch (e) {
+    fab.dataset.online = '0'
+    fab.classList.remove('live')
+    fab.title = '编排面板（连不上）'
+  }
 }
 
 

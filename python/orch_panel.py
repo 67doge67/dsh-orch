@@ -544,9 +544,32 @@ class Handler(BaseHTTPRequestHandler):
         # 只回 {ok, port}，所以不需要 token（没有信息可泄露）。
         # ===================================================================
         if self.path.split('?')[0] == '/ping':
+            # ★ 2026-11-28 加 running：让**外层的 FAB 徽标**能显示状态。
+            #
+            # 为什么加在这里而不是让它读 /api/status：
+            #   client.js（DSH 页面里的 FAB）**没有 token 机制** ——
+            #   token 是服务端嵌进 panel_page.py 的 HTML 里的，
+            #   只有 iframe 里的页面能拿到。外层 FAB 拿不到。
+            #   所以 FAB 去 fetch /api/status 永远 401 → catch →
+            #   data-online 永远是 "unknown"（实测截图确认）。
+            #
+            # /ping 是免 token 的（只回 ok/port），加一个 running 计数
+            # 不会泄露任何配置 —— 只是「有几个任务在跑」这个数字。
             try:
+                _running = 0
+                try:
+                    import orch_status as _os_
+                    _d = _os_.all_tasks() if hasattr(_os_, 'all_tasks') else {}
+                    if isinstance(_d, dict):
+                        _running = sum(
+                            1 for v in _d.values()
+                            if isinstance(v, dict)
+                            and v.get('status') in ('running', 'pending'))
+                except Exception:
+                    _running = 0
                 _body = json.dumps(
-                    {'ok': True, 'port': self.server.server_address[1]},
+                    {'ok': True, 'port': self.server.server_address[1],
+                     'running': _running},
                     ensure_ascii=False).encode('utf-8')
             except Exception:
                 _body = b'{"ok": true}'
