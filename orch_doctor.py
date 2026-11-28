@@ -362,6 +362,41 @@ def check_tools():
         '少于 10 个说明有工具的注册被改坏了。'
         '⚠ 这条只证明源码自洽，不证明 DSH 认它 —— 下面那条才验')
 
+    # ①-b 静态检查：lib/ 下用了 Node 内置但没 import 的（2026-11-28 加）
+    #
+    # 为什么单独一条（外部评审 Claude 抓到的真 bug）：
+    #   lib/tools/deliver.js 用了 fs.existsSync 却没 import fs。
+    #   ESM 里 fs 不是全局 → **运行时** ReferenceError（不是加载时报错）。
+    #   当时三重绿灯全过：node --check ✓ / 契约测试 ✓ / 体检 ✓
+    #   → 因为它们查的都是「存在性/声明」，没有一条查「用了但没声明」。
+    #
+    # ★ 判据（已验证）：把 deliver.js 的 import fs 删掉 → 这条必须红。
+    _ic = os.path.join(HERE, 'tests', 'import_check.py')
+    if not os.path.exists(_ic):
+        add(cat, 'Node 内置模块都 import 了', False,
+            'tests/import_check.py 不存在 —— 这是没验，不是通过')
+    else:
+        try:
+            import subprocess as _sp2
+            _r2 = _sp2.run([sys.executable, '-u', _ic],
+                           capture_output=True, timeout=120,
+                           env={**os.environ, 'PYTHONIOENCODING': 'utf-8'})
+            _o2 = ((_r2.stdout or b'') + (_r2.stderr or b'')).decode(
+                'utf-8', 'replace')
+            _bad2 = [l.strip() for l in _o2.split('\n') if '✗' in l]
+            if _r2.returncode == 0:
+                _n2 = [l for l in _o2.split('\n') if '扫了' in l]
+                add(cat, 'Node 内置模块都 import 了', True,
+                    _n2[0].strip()[:80] if _n2 else '')
+            else:
+                add(cat, 'Node 内置模块都 import 了', False,
+                    ('; '.join(_bad2[:2]))[:160],
+                    'ESM 里 fs/path/os 不是全局，没用 import 就用会在'
+                    '**运行时**抛 ReferenceError（测试可能全绿）')
+        except Exception as e:
+            add(cat, 'Node 内置模块都 import 了', False,
+                '跑不起来：%s' % str(e)[:100])
+
     # ② 真 import 插件 + 跑 apply() → 这是「不自指」的那条
     #
     # ★ 2026-11-28 改（外部评审第二次打中的地方，它说得对）：

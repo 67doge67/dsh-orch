@@ -312,6 +312,73 @@ try {
     }
   }
 
+  // ==================================================================
+  // ★ 2026-11-28 加（补自检盲区，外部评审 Claude 抓出来的教训）
+  //
+  // 背景：lib/tools/deliver.js 用了 `fs.existsSync(wd)` 却没 import fs。
+  //   ESM 里 fs 不是全局 → **运行时** ReferenceError（不是加载时报错）。
+  //   而当时三重绿灯全过：
+  //     · node --check     ✓（语法没问题）
+  //     · 契约测试 18/18   ✓（只测 schema，不执行 execute）
+  //     · 体检 45/45       ✓（查的是文件存不存在）
+  //   → 静态检查验的都是「存在性/声明」，没有一条验「跑起来会不会炸」。
+  //
+  //   这一天同一个原因（ESM 不是 CJS）咬了我两次：
+  //     ① index.js 里写 require('node:net') → 面板永远起不来
+  //     ② deliver.js 缺 import fs → 真调用时炸
+  //
+  // 这个冒烟测试做什么：
+  //   对每个工具，用**空参数**真调一次 execute()。
+  //     · 报「缺 xxx 参数」/「文件不存在」 → **正常**（业务校验，不算错）
+  //     · 报「xxx is not defined」/「xxx is not a function」/ ReferenceError
+  //       → **代码 bug**（变量/模块没声明），记进 problems
+  //
+  // ★ 为什么用空参数而不是最小合法参数：
+  //   不知道每个工具要什么参数，硬造一套要维护 11 份配置，而且容易过时。
+  //   空参数会让校验层第一个拦下来 —— 而在拦下来**之前**，
+  //   如果有未声明的变量被碰到，就会炸出来。这就够了。
+  //
+  // ★ 注意它**抓不到**什么（2026-11-28 实测）：
+  //   把 deliver.js 的 `import fs` 删掉，这个冒烟**仍然是绿的** ——
+  //   因为空参数在到达 `fs.existsSync` 之前就被参数校验拦下来了。
+  //   抓「用了但没 import」要靠 tests/import_check.py（静态分析），
+  //   已经接进体检和 CI。
+  //   冒烟的价值在别处：验证 execute() 能被调用、不立即抛、签名对得上。
+  // ==================================================================
+  const RUNTIME_BUG = /\b(ReferenceError|TypeError)\b|is not defined|is not a function|Cannot read propert/i
+  const fakeSignal = {
+    aborted: false,
+    throwIfAborted() {},
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  const smoke = []
+  for (const t of tools) {
+    if (typeof t.execute !== 'function') continue
+    try {
+      const r = t.execute({}, { signal: fakeSignal, logger: ctx.logger, cwd: process.cwd() })
+      // 有些 execute 是 async，等它（限时 10 秒，别让体检卡住）
+      if (r && typeof r.then === 'function') {
+        await Promise.race([
+          r.then(() => {}, () => {}),
+          new Promise((res) => setTimeout(res, 10000)),
+        ])
+      }
+      smoke.push({ name: t.name, ok: true })
+    } catch (e) {
+      const msg = String((e && (e.stack || e.message)) || e)
+      const first = msg.split('\n')[0].slice(0, 160)
+      if (RUNTIME_BUG.test(msg)) {
+        // 这是「变量/模块没声明」—— 不是业务错误，是真 bug
+        problems.push(t.name + ': 执行时炸了（' + first + '）')
+        smoke.push({ name: t.name, ok: false, kind: 'runtime_bug', msg: first })
+      } else {
+        // 业务错误（缺参数 / 文件不存在 / 校验失败）—— 正常
+        smoke.push({ name: t.name, ok: true, kind: 'business' })
+      }
+    }
+  }
+
   console.log(JSON.stringify({
     ok: problems.length === 0 && tools.length === EXPECTED,
     stage: 'done',
@@ -319,6 +386,7 @@ try {
     expected: EXPECTED,
     names: tools.map(t => t.name),
     problems,
+    smoke,
   }))
 } catch (e) {
   console.log(JSON.stringify({
