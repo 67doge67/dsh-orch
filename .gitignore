@@ -45,3 +45,4 @@ tests/.pytest_cache/
 # orch_agent 的运行时状态（每次调用生成，不该进仓库）
 .orch_agent_state.json
 .orch_agent_state.json.*
+.readme-check-home/

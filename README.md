@@ -1104,17 +1104,18 @@ UNKNOWN  找不到 node / 找不到 DSH / 超时（**不算通过**）
 ### 第二层：体检（44 项）
 
 ```bash
-python orch_doctor.py           # 44 项，约 5 秒
-python orch_doctor.py --quick   # 42 项，跳过要跑子进程的
+python orch_doctor.py           # 45 项，约 5 秒
+python orch_doctor.py --quick   # 43 项，跳过要跑子进程的
 ```
 
-其中 **4 项是真跑测试**（不是看文件存在）：
+其中 **5 项是真跑测试**（不是看文件存在）：
 
 ```
 [OK] 三态 exit code（8/8）      tests/tristate.py
 [OK] 沉淀库读写（23/23）         tests/judge_store.py
 [OK] chain 汇总逻辑（22/22）     tests/chain_judge.py
 [OK] 验收器隔离（13/13）         tests/verify_isolation.py
+[OK] README 和实际一致（7/7）    tests/readme_check.py
 ```
 
 `--quick` 模式下这 4 项写的是「**没验**」，不是「通过」。

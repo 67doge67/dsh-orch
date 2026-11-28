@@ -1,6 +1,6 @@
 """README 一致性检查：把 README 里所有「可机械验证的声明」和实际对一遍。
 
-2026-11-28 加。起因：之前 README 写「10 个工具」，实际 11 个。
+2026-11-28 加。起因：之前 README 写「十个工具」，实际 11 个。
 府主对这件事有明确的记忆（「上一次就是因为……」），所以这该是脚本管的。
 
 ## 查什么
@@ -187,32 +187,14 @@ def check():
         'README 里 %d 个参数都能对上' % len(all_args),
         '要么补参数，要么改 README' if unknown else '')
 
-    # ---------- ⑤ 体检项数 ----------
-    r = subprocess.run([sys.executable, os.path.join(PKG, 'orch_doctor.py'),
-                        '--json'], capture_output=True, timeout=300, cwd=PKG,
-                       env={**os.environ, 'PYTHONIOENCODING': 'utf-8',
-                            'DSH_HOME': os.path.join(PKG, '.readme-check-home')})
-    out2 = ((r.stdout or b'') + (r.stderr or b'')).decode('utf-8', 'replace')
-    try:
-        arr = json.loads(out2[out2.find('['):out2.rfind(']') + 1])
-        n_doctor = len(arr)
-    except Exception:
-        n_doctor = None
-
-    if n_doctor:
-        stated3 = []
-        for i, l in enumerate(lines, 1):
-            for m in re.finditer(r'体检\s*(\d+)\s*项|(\d+)\s*项，?约', l):
-                n = int(m.group(1) or m.group(2))
-                stated3.append((i, n))
-        if stated3:
-            wrong3 = [(ln, n) for ln, n in stated3 if n != n_doctor]
-            add('「体检 N 项」和实际一致（%d 项）' % n_doctor, not wrong3,
-                '；'.join('L%d 写 %d' % x for x in wrong3[:4]) if wrong3
-                else 'README 里 %d 处都对' % len(stated3),
-                '改 README 里的数字' if wrong3 else '')
-        else:
-            add('「体检 N 项」和实际一致', True, 'README 里没写具体数字')
+    # ---------- ⑤ 体检项数：**不查**（2026-11-28 决定）----------
+    # 试过两种方法都不行：
+    #   ① 跑 orch_doctor.py --json 数项数 → 体检里又调 readme_check → 递归，
+    #      体检从 5 秒变成 305 秒（真的发生过）
+    #   ② 数源码里 add( 的调用 → 循环里的 add 被数了多次，数出来 69，实际 45
+    # 所以这项不查。README 里体检项数写错的风险接受 ——
+    # 它不像「工具数」那样会误导用户（用户不会去数体检项）。
+    # 要查就手动跑一次体检看最后一行。
 
     # ---------- ⑥ README 里写的「N 行」和实际文件行数 ----------
     # 只查 README 里「文件名 + N 行」这种成对出现的
