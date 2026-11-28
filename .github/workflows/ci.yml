@@ -86,18 +86,18 @@ jobs:
         run: |
           set -e
           if git ls-files | grep -E '\.local\.json$'; then
-            echo "❌ 有 .local.json 被提交进仓库了（那是本机数据，不该进）"
+            echo "FAIL: 有 .local.json 被提交进仓库了（那是本机数据，不该进）"
             echo "   修：git rm --cached <文件> && git commit"
             exit 1
           fi
-          echo "✓ 没有 .local.json 被跟踪"
+          echo "OK: 没有 .local.json 被跟踪"
           for f in orch-config.json orch-panel-token; do
             if git ls-files | grep -qx "$f"; then
-              echo "❌ $f 被提交了（那是本机运行产物）"
+              echo "FAIL: $f 被提交了（那是本机运行产物）"
               exit 1
             fi
           done
-          echo "✓ 没有本机配置文件被跟踪"
+          echo "OK: 没有本机配置文件被跟踪"
 
       # ---------- ④b 自检（代码本身有没有被改坏） ----------
       - name: 插件自检
@@ -131,6 +131,14 @@ jobs:
 
           python - "$TARGET" <<'PY'
           import io, sys
+          # 2026-11-28 加：GitHub Actions 的 Windows runner 默认编码是 GBK，
+          # 打印 ✓ / ❌ 这类字符会 UnicodeEncodeError 直接崩。
+          # （这就是「CI 全挂」的最后一层原因）
+          try:
+              sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+              sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+          except Exception:
+              pass
           p = sys.argv[1]
           s = io.open(p, encoding='utf-8').read()
 
@@ -146,43 +154,59 @@ jobs:
 
           j = s.find('parameters:', i)
           if j < 0:
-              sys.stderr.write('❌ 锚点失效：%s 之后没有 parameters:\n' % anchor)
+              sys.stderr.write('FAIL: 锚点失效：%s 之后没有 parameters:\n' % anchor)
               sys.exit(1)
           k = s.find('model: {', j)
           if k < 0:
-              sys.stderr.write('❌ 锚点失效：parameters 之后没有 model: {\n')
+              sys.stderr.write('FAIL: 锚点失效：parameters 之后没有 model: {\n')
               sys.exit(1)
           end = s.find('},', k)
           if end < 0:
-              sys.stderr.write('❌ 锚点失效：model: { 之后没有 },\n')
+              sys.stderr.write('FAIL: 锚点失效：model: { 之后没有 },\n')
               sys.exit(1)
-          # 2026-11-28 修：这里原来是 end += 1，只包含了 `}`，
-          # 插入后变成 `},\n required: true,` → **双逗号** → 语法错。
-          # 要 +2 才能把整个 `},` 包进去。
-          end += 2
+
+          # ★ 2026-11-28 修（第三次改这一行了，前两次都错）：
+          #
+          #   错法 ①：end += 1（只含 `}`）→ 插入后变 `},,` → 语法错
+          #   错法 ②：end += 2（含整个 `},`）→ 插入到了 **parameters 级别**
+          #            model: { type, description },      ← model 块在这里结束
+          #                required: true,                ← 插错层级了！
+          #            prompt: { ... }
+          #            → 模型定义**没变**，测试当然不红 → CI 报
+          #              「改坏了 schema 但测试还是全过」
+          #
+          #   正确：插在 `}` **之前**，这样 required 在 model 块**内部**：
+          #            model: {
+          #              type: 'string',
+          #              description: '...',
+          #              required: true,     ← 在这里
+          #            },
+          #
+          #   验证依据：contract.test.mjs L333「orch_dispatch 的 model 不是必填」
+          #   这条测试就是专门盯 required 的 —— 改对了它必红。
 
           if end < 100:
-              sys.stderr.write('❌ 位置太靠前（%d）—— 疑似锚点错了\n' % end)
+              sys.stderr.write('FAIL: 位置太靠前（%d）—— 疑似锚点错了\n' % end)
               sys.exit(1)
 
-          s2 = s[:end] + "\n          required: true," + s[end:]
+          s2 = s[:end] + "required: true, " + s[end:]
           io.open(p, 'w', encoding='utf-8', newline='\n').write(s2)
-          print('✓ 已在 %s 的 model 参数里插入 required: true（位置 %d）'
+          print('OK: 已在 %s 的 model 参数里插入 required: true（位置 %d）'
                 % (p, end))
           PY
 
           if ! node --check "$TARGET" 2>/dev/null; then
-            echo "❌ 改完 schema 之后语法坏了 —— 这不算「测试抓到」"
+            echo "FAIL: 改完 schema 之后语法坏了 —— 这不算「测试抓到」"
             mv "$TARGET.orig" "$TARGET"
             exit 1
           fi
-          echo "✓ schema 改完语法仍正常"
+          echo "OK: schema 改完语法仍正常"
 
           if node --test tests/contract.test.mjs > /dev/null 2>&1; then
-            echo "❌ 改坏了 schema 但测试还是全过 —— 测试有盲区"
+            echo "FAIL: 改坏了 schema 但测试还是全过 —— 测试有盲区"
             mv "$TARGET.orig" "$TARGET"
             exit 1
           else
-            echo "✓ 测试正确变红（schema 改了，语法没坏）"
+            echo "OK: 测试正确变红（schema 改了，语法没坏）"
           fi
           mv "$TARGET.orig" "$TARGET"
