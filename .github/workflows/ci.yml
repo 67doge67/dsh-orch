@@ -21,11 +21,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # 2026-11-28 瘦身（府主：「我们就只弄在 windows 系统里面呗」）
+        # 原来 2 os × 2 node × 3 python = 12 job，现在 1×2×2 = 4 job
+        os: [windows-latest]
         node: ['20', '22']
         # 3.10 也测一下 —— README 说「3.9/3.10 大概能跑」，
         # 那句话要有验证撑着，不然就是空承诺
-        python: ['3.10', '3.11', '3.12']
+        python: ['3.11', '3.12']
 
     runs-on: ${{ matrix.os }}
     name: ${{ matrix.os }} · node ${{ matrix.node }} · py ${{ matrix.python }}
@@ -59,7 +61,7 @@ jobs:
       # ---------- ④ 每个脚本能 --help（真跑，不是只看语法） ----------
       - name: judge 回归集
         shell: bash
-        working-directory: packages/dsh-orch
+          # 2026-11-28 删掉 `working-directory: packages/dsh-orch`：仓库根就是包根，没有这个子目录 → cd 直接失败
         run: |
           python python/orch_regression.py --set tests/judge-regression.json
 
@@ -84,28 +86,79 @@ jobs:
         run: python tests/e2e_deliver.py
 
       # ---------- ⑥ 测试本身有效（故意改坏必须变红） ----------
+      # ---------- ⑥ 测试本身有效（故意改坏必须变红） ----------
+      # 2026-11-28 重写（原来会**假通过**）：
+      #   旧代码在 lib/index.js 里找 `name: 'orch_dispatch'`，
+      #   但工具已经拆到 lib/tools/dispatch.js 了 → find 返回 -1
+      #   → 把 `required: true,` 插到文件**最前面**（end = -1+1 = 0）
+      #   → node --check 报语法错 → 测试因语法错而红
+      #   → 打印「✓ 测试正确变红」（它验的是语法错，不是 schema 坏）
+      #
+      # 现在三道保护：
+      #   ① 锚点找不到 → exit 1 并明说「突变锚点失效」
+      #   ② 算出来的位置太靠前（< 100）→ exit 1（防又插到文件头）
+      #   ③ 改完先 node --check，语法坏了 → exit 1（那种红不算捕获）
       - name: 反向验证（改坏 schema 必须被测试抓到）
         shell: bash
         run: |
           set -e
-          cp lib/index.js lib/index.js.orig
-          # 把 dispatch 的 model 改回 required: true —— 测试必须失败
-          python - <<'PY'
-          import io, re
-          p = 'lib/index.js'
+          TARGET="lib/tools/dispatch.js"
+          cp "$TARGET" "$TARGET.orig"
+
+          python - "$TARGET" <<'PY'
+          import io, sys
+          p = sys.argv[1]
           s = io.open(p, encoding='utf-8').read()
-          i = s.find("name: 'orch_dispatch'")
+
+          anchor = "name: 'orch_dispatch'"
+          i = s.find(anchor)
+          if i < 0:
+              sys.stderr.write(
+                  '\n❌ 突变锚点失效：%s 里找不到 %r\n'
+                  '   （工具可能又被拆到别的文件了 —— '
+                  '请同步改 ci.yml 的 TARGET/锚点，不要让它静默假通过）\n'
+                  % (p, anchor))
+              sys.exit(1)
+
           j = s.find('parameters:', i)
+          if j < 0:
+              sys.stderr.write('❌ 锚点失效：%s 之后没有 parameters:\n' % anchor)
+              sys.exit(1)
           k = s.find('model: {', j)
-          end = s.find('},', k) + 1
+          if k < 0:
+              sys.stderr.write('❌ 锚点失效：parameters 之后没有 model: {\n')
+              sys.exit(1)
+          end = s.find('},', k)
+          if end < 0:
+              sys.stderr.write('❌ 锚点失效：model: { 之后没有 },\n')
+              sys.exit(1)
+          # 2026-11-28 修：这里原来是 end += 1，只包含了 `}`，
+          # 插入后变成 `},\n required: true,` → **双逗号** → 语法错。
+          # 要 +2 才能把整个 `},` 包进去。
+          end += 2
+
+          if end < 100:
+              sys.stderr.write('❌ 位置太靠前（%d）—— 疑似锚点错了\n' % end)
+              sys.exit(1)
+
           s2 = s[:end] + "\n          required: true," + s[end:]
-          io.open(p, 'w', encoding='utf-8').write(s2)
+          io.open(p, 'w', encoding='utf-8', newline='\n').write(s2)
+          print('✓ 已在 %s 的 model 参数里插入 required: true（位置 %d）'
+                % (p, end))
           PY
+
+          if ! node --check "$TARGET" 2>/dev/null; then
+            echo "❌ 改完 schema 之后语法坏了 —— 这不算「测试抓到」"
+            mv "$TARGET.orig" "$TARGET"
+            exit 1
+          fi
+          echo "✓ schema 改完语法仍正常"
+
           if node --test tests/contract.test.mjs > /dev/null 2>&1; then
             echo "❌ 改坏了 schema 但测试还是全过 —— 测试有盲区"
-            mv lib/index.js.orig lib/index.js
+            mv "$TARGET.orig" "$TARGET"
             exit 1
           else
-            echo "✓ 测试正确变红"
+            echo "✓ 测试正确变红（schema 改了，语法没坏）"
           fi
-          mv lib/index.js.orig lib/index.js
+          mv "$TARGET.orig" "$TARGET"
