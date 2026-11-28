@@ -45,7 +45,25 @@ AGENT = os.path.join(HERE, 'orch_agent.py')
 AUDIT_LINE_PREFIX = '[AUDIT] '
 
 def _runnable_cmd(verify_spec):
-    """解析验收命令。argv 数组优先（shell=False），字符串兜底（shell=True）。"""
+    """解析验收命令 → {'kind', 'argv'}。
+
+    ★ 2026-11-28 修正 docstring（原来写错了）：
+        旧：「argv 数组优先（shell=False），字符串兜底（shell=True）」
+        错在最后那句 —— **字符串也是 shell=False**。
+
+      实际的两种入口：
+        · JSON 数组  '["python","x.py"]'  → json.loads → argv      （shell=False）
+        · 普通字符串 'python x.py'        → shlex.split → argv     （shell=False）
+
+      也就是说：**全程不经过 shell**，所以不存在
+      「shell 启动成功但命令不存在 → 127/126」这种情况。
+      程序不存在时 subprocess 直接抛 FileNotFoundError（已被上面处理成
+      unverified / verifier_not_runnable）。
+
+      为什么用 shlex 而不是 shell=True（安全性）：
+        shell=True 下，用户写的 `python x.py && rm -rf /` 会真的执行
+        后面的部分；shlex.split 之后它只是两个普通参数，不会被执行。
+    """
     if verify_spec is None or (isinstance(verify_spec, str) and not verify_spec.strip()):
         return None, 'no_verify'
     s = verify_spec.strip()

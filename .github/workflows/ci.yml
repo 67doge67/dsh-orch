@@ -61,7 +61,7 @@ jobs:
       # ---------- ④ 每个脚本能 --help（真跑，不是只看语法） ----------
       - name: judge 回归集
         shell: bash
-          # 2026-11-28 删掉 `working-directory: packages/dsh-orch`：仓库根就是包根，没有这个子目录 → cd 直接失败
+        # 2026-11-28 删掉 `working-directory: packages/dsh-orch`：仓库根就是包根，没有这个子目录 → cd 直接失败
         run: |
           python python/orch_regression.py --set tests/judge-regression.json
 
@@ -77,6 +77,28 @@ jobs:
             python "python/$f" --help > /dev/null
           done
 
+      # ---------- ④c 本机数据不能进仓库（2026-11-28，sol 第 6 条） ----------
+      #   model_capabilities.local.json 是「本机探测结果 + 价格」，
+      #   .gitignore 里有 *.local.json —— 但**光有 .gitignore 不够**：
+      #   一旦有人用 `git add -f` 提交过，后续就都在仓库里了。CI 每次查一遍。
+      - name: 本机数据不能进仓库
+        shell: bash
+        run: |
+          set -e
+          if git ls-files | grep -E '\.local\.json$'; then
+            echo "❌ 有 .local.json 被提交进仓库了（那是本机数据，不该进）"
+            echo "   修：git rm --cached <文件> && git commit"
+            exit 1
+          fi
+          echo "✓ 没有 .local.json 被跟踪"
+          for f in orch-config.json orch-panel-token; do
+            if git ls-files | grep -qx "$f"; then
+              echo "❌ $f 被提交了（那是本机运行产物）"
+              exit 1
+            fi
+          done
+          echo "✓ 没有本机配置文件被跟踪"
+
       # ---------- ④b 自检（代码本身有没有被改坏） ----------
       - name: 插件自检
         run: python orch_doctor.py
@@ -85,7 +107,6 @@ jobs:
       - name: 端到端交付
         run: python tests/e2e_deliver.py
 
-      # ---------- ⑥ 测试本身有效（故意改坏必须变红） ----------
       # ---------- ⑥ 测试本身有效（故意改坏必须变红） ----------
       # 2026-11-28 重写（原来会**假通过**）：
       #   旧代码在 lib/index.js 里找 `name: 'orch_dispatch'`，
