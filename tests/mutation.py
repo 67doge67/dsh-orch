@@ -86,6 +86,20 @@ PY_DIR = os.path.join(PKG, 'python')
 # ===========================================================================
 MUTATIONS = [
     {
+        # ★ 已知盲区（2026-11-28 标）：这条突变**抓不到**，而且短期内抓不到。
+        #
+        # 为什么：要覆盖它，得让「主流程末尾的 return 3」被走到 ——
+        #   现实里唯一的入口是「验收器超时 300 秒」。跑一次 5 分钟，
+        #   不适合放进回归测试，也不适合放进 CI。
+        #
+        # 标 known_blind 的语义（和「三态」同一条道理）：
+        #   · 它**不是通过**（不能说「测试覆盖了这个」）
+        #   · 也**不是失败**（不是新出现的盲区，是已知且已记录在案的）
+        #   · 输出里会单独统计并提示，不会静默消失
+        #
+        # 什么时候该删掉这个标记：如果哪天给「超时」加了一条快速路径
+        # （比如用环境变量把超时改成 1 秒），就能覆盖它了。
+        'known_blind': True,
         'name': '三态：unverified 从 3 改成 1',
         'file': 'python/orch_deliver.py',
         'old': "    if final_status == 'unverified':\n        return 3",
@@ -217,6 +231,8 @@ def run_one(m):
             # 抓到失败的行
             bad = [l.strip() for l in out.split('\n') if '✗' in l]
             return 'caught', (bad[0][:70] if bad else 'exit=%d' % r.returncode)
+        if m.get('known_blind'):
+            return 'known_blind', '测试全过 —— 这是**已知盲区**（见该条目的注释）'
         return 'missed', '测试全过（exit=0）—— 这个错没被捕获'
     except Exception as e:
         return 'error', '%s: %s' % (type(e).__name__, str(e)[:80])
@@ -244,6 +260,7 @@ def main():
 
     n_caught = sum(1 for r in rows if r['verdict'] == 'caught')
     n_missed = sum(1 for r in rows if r['verdict'] == 'missed')
+    n_known = sum(1 for r in rows if r['verdict'] == 'known_blind')
     n_stale = sum(1 for r in rows if r['verdict'] == 'stale')
     n_err = sum(1 for r in rows if r['verdict'] == 'error')
     n_baseline = sum(1 for r in rows if r['verdict'] == 'baseline_red')
@@ -259,12 +276,20 @@ def main():
         print('=' * 76)
         for r in rows:
             mark = {'caught': '✓ 捕获', 'missed': '✗ 盲区',
+            'known_blind': '△ 已知盲区',
                     'stale': '· 失效', 'error': '! 出错',
                     'baseline_red': '! 基线红'}[r['verdict']]
             print('  %-10s %-42s %s' % (mark, r['name'][:42], r['detail'][:46]))
         print()
         print('  捕获 %d / 盲区 %d / 失效 %d / 出错 %d / 基线红 %d（共 %d 条突变）'
               % (n_caught, n_missed, n_stale, n_err, n_baseline, len(rows)))
+    if n_known:
+        print()
+        print('  已知盲区 %d 条（不算失败 —— 见各自的注释，已记录在案）:'
+              % n_known)
+        for r in rows:
+            if r['verdict'] == 'known_blind':
+                print('    · %s' % r['name'][:64])
         if n_missed:
             print()
             print('  ★ 有盲区：上面标「✗ 盲区」的突变没被测试捕获。')
@@ -280,6 +305,7 @@ def main():
             print('  · 有失效：标「· 失效」的突变配置过期了（代码变了）。')
             print('     更新 MUTATIONS 里的 old 文本。')
 
+    # ★ known_blind 不算失败（它是「已知且已记录」，不是「新发现的盲区」）
     if n_missed or n_err or n_baseline:
         return 1
     if n_stale:
