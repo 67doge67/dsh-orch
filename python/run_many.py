@@ -46,14 +46,66 @@ def safe_name(model):
     return model.replace(':', '_').replace('/', '_')
 
 
+# 这个标记文件说明「这个目录是 orch_many 自己建的」。
+# 只有认得出这个标记，才允许整个删掉重建。
+MARK = '.orch-many-created'
+
+
+class UnsafeTargetError(RuntimeError):
+    """目标目录不是 orch_many 建的，拒绝删除。"""
+
+
 def prepare_workdir(base, target):
-    """把 base 复制到 target（如果已存在就先删）"""
+    """把 base 复制到 target。
+
+    ★ 2026-11-28 修（外部评审 GPT-6.2 Astra 指出的真风险）：
+      评审原话：
+        「run_many.py 为每个模型准备工作目录时，会先删除已存在的目标目录
+          再复制基础目录。批量跑模型时要特别谨慎设置输出目录，
+          避免把已有结果目录当成目标目录。」
+
+      原来是无条件 `rmtree(target)`。危险场景：
+        --out-root D:/我的项目   +  模型名 src   → 删掉 D:/我的项目/src
+      而那个目录可能是用户自己的代码。
+
+      现在的规则（三档）：
+        · 不存在            → 直接建
+        · 存在但是空的      → 可以删（没什么可丢）
+        · 存在且非空        → **只有带 MARK 标记才删**；
+                              没标记就抛 UnsafeTargetError，
+                              让用户自己决定（改名 / 删 / 换 out-root）
+    """
     if os.path.exists(target):
+        if os.path.isfile(target) or os.path.islink(target):
+            raise UnsafeTargetError(
+                '目标路径 %s 是一个文件/链接，不是目录 —— 拒绝覆盖' % target)
+
+        entries = os.listdir(target)
+        if entries:
+            # 非空：必须是我们自己建的
+            if MARK not in entries:
+                raise UnsafeTargetError(
+                    '目标目录 %s 不是 orch_many 建的（没有 %s 标记），'
+                    '里面已有 %d 项。为了不误删你的东西，我停在这里。\n'
+                    '三个办法：\n'
+                    '  ① 换一个 --out-root（推荐）\n'
+                    '  ② 手动删掉那个目录\n'
+                    '  ③ 确认可以覆盖的话，在里面放一个空的 %s 文件'
+                    % (target, MARK, len(entries), MARK))
         shutil.rmtree(target, ignore_errors=True)
+
     if base and os.path.isdir(base):
         shutil.copytree(base, target, symlinks=False)
     else:
         os.makedirs(target, exist_ok=True)
+
+    # 打标记（下次就能认出这是我建的）
+    try:
+        io.open(os.path.join(target, MARK), 'w', encoding='utf-8').write(
+            'This directory was created by dsh-orch orch_many.\n'
+            'Delete this marker if you want to protect it from being rebuilt.\n')
+    except Exception:
+        pass
 
 
 def dir_stats(path):
@@ -280,7 +332,14 @@ def main():
     jobs = []
     for m in models:
         wd = os.path.join(a.out_root, safe_name(m))
-        prepare_workdir(a.base, wd)
+        # 2026-11-28：prepare_workdir 现在会在「目标目录不是我们建的」时抛错，
+        # 这里捕获成一句人话，不要让它变成一个 traceback。
+        try:
+            prepare_workdir(a.base, wd)
+        except UnsafeTargetError as e:
+            sys.stderr.write('\n[orch_many] 拒绝覆盖不安全的目录：\n%s\n\n'
+                             % str(e))
+            sys.exit(4)
         out_json = os.path.join(a.out_root, safe_name(m) + '.report.json')
         jobs.append((m, wd, out_json))
         print('  准备 %-22s → %s' % (m, wd))
