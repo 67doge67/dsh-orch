@@ -518,6 +518,7 @@ def run_attempt(model, task, workdir, max_seconds, allow, extra_argv=None,
             #   不用 agent 在 JSON 里报的（四家一致要求：路径不该由 agent 上报）。
             #   「存在性」和「内容」在**同一个时点**确定，之后不再查（避免 TOCTOU）。
             _disk = []
+            _bad_lines = []          # 坏行（解析不了的），后面会报出来
             _disk_read_ok = False
             _disk_read_at = time.time()
             try:
@@ -530,9 +531,22 @@ def run_attempt(model, task, workdir, max_seconds, allow, extra_argv=None,
                         try:
                             _disk.append(json.loads(_ln))
                         except Exception:
-                            pass
+                            # ★ 2026-11-29：跳过的坏行要计数。
+                            #   原来纯 pass —— 审计记录坏了几行没人知道。
+                            #   不报错是对的（一行坏不该毁掉整份记录），
+                            #   但**必须留下痕迹**。
+                            #
+                            #   ★ 用列表而不是 int：Python 的 locals() 对函数
+                            #     局部变量是**只读**的，`locals()['x'] = 1` 不生效。
+                            #     列表的 append 是原地修改，一定生效。
+                            _bad_lines.append(_ln[:60])
             except Exception:
                 _disk_read_ok = False
+            if _bad_lines:
+                sys.stderr.write(
+                    '[orch_deliver] 提示：审计日志有 %d 行解析失败'
+                    '（已跳过，不影响本次判定）。第一行样例：%s\n'
+                    % (len(_bad_lines), _bad_lines[0]))
             rec['disk_audit'] = _disk
             rec['disk_read_ok'] = _disk_read_ok
             rec['disk_read_at'] = _disk_read_at
@@ -741,8 +755,14 @@ def main():
     try:
         import orch_config as _oc
         _cfg_mode = _oc.context_mode()
-    except Exception:
-        pass
+    except Exception as _e_cfg:
+        # ★ 2026-11-29：读配置失败要用默认值，但**必须说出来**。
+        #   原来纯 pass —— 用户改了 contextMode 却因为读取异常没生效，
+        #   他完全不会知道（和「配置改了但没反应」是同一个坑）。
+        sys.stderr.write(
+            '[orch_deliver] 提示：读不到 contextMode 配置（%s: %s），'
+            '用默认 continue。\n'
+            % (type(_e_cfg).__name__, str(_e_cfg)[:80]))
     ap.add_argument('--context-mode', default=_cfg_mode,
                     choices=['fresh', 'continue'],
                     help='任务内部的对话粒度。continue（默认）=连贯；fresh=每轮清空。'
@@ -999,8 +1019,19 @@ def main():
             # ★ 2026-11-29：agent 跑完了，进「验收中」状态
             _ost.set_state(_tid, 'verifying',
                            note_text='agent 跑完，开始验收')
-        except Exception:
-            pass
+        except Exception as _e_st:
+            # ★★ 2026-11-29 修（这是今天最危险的一处静默）：
+            #
+            #   原来这里纯 `except: pass` —— 和上次那个 _tid 的 bug **一模一样**：
+            #   状态机没推进（面板显示「运行中」但实际在验收），
+            #   而异常被吞掉，**一点痕迹都没有**。
+            #
+            #   今天上午就是靠这个漏洞，NameError 被吞了整整几小时，
+            #   面板从来没显示过任务。
+            sys.stderr.write(
+                '[orch_deliver] 提示：状态面板更新失败（%s: %s）。'
+                '交付结果不受影响，但面板可能显示不准。\n'
+                % (type(_e_st).__name__, str(_e_st)[:100]))
 
     # ---- 第一轮 ----
     m1 = a.model
