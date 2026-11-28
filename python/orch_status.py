@@ -212,6 +212,75 @@ def cleanup_stale(max_age_seconds=7200):
     return changed
 
 
+# ============================================================
+# 取消（2026-11-28 加，府主：「能停」那条）
+# ============================================================
+#
+# ★ 设计（SOL 评估后定的，别自己改）：
+#
+#   ① **用标记文件传取消信号，不要改 orch-status.json**
+#      理由：多个 orch_deliver / 面板进程会同时读-改-写那个 JSON，
+#           读-改-写会互相覆盖（这是 SOL 指出的真实风险）。
+#      标记文件的存在性判断是原子的，不需要锁。
+#
+#   ② **区分两种状态**：
+#        request_cancel() 被调   → 只是「请求了」
+#        agent 在检查点停下      → 才是「真的停了」（stop_reason=cancelled）
+#      **点击按钮时不能把任务写成最终状态。**
+#
+#   ③ orch-status.json 只用来**展示** cancel_requested=true。
+#
+CANCEL_DIR = os.path.join(_DSH_HOME, "orch-cancel")
+
+
+def request_cancel(tid):
+    """请求取消一个任务。
+
+    返回 True  = 这次新建了请求（第一次点）
+         False = 之前已经请求过（重复点，不算错）
+
+    ★ 用 `open(p, "x")` —— 那是 O_CREAT|O_EXCL，原子操作。
+      两个进程同时点也只会有一个拿到 True，不需要锁。
+    """
+    if not tid:
+        raise ValueError("request_cancel 需要 tid")
+    os.makedirs(CANCEL_DIR, exist_ok=True)
+    p = os.path.join(CANCEL_DIR, str(tid))
+    try:
+        with io.open(p, "x", encoding="utf-8") as f:
+            f.write(_now())
+        return True
+    except FileExistsError:
+        return False
+    # ★ 其它异常**不吞** —— 取消请求失败必须让调用方知道，
+    #   否则面板会显示「已请求停止」而实际什么都没写。
+
+
+def is_cancelled(tid):
+    """这个任务被请求取消了吗。
+
+    ★ 只查文件存在性 —— 不解析内容、不加锁。
+      这是它能被高频调用（每轮都查）的原因。
+    """
+    if not tid:
+        return False
+    return os.path.exists(os.path.join(CANCEL_DIR, str(tid)))
+
+
+def clear_cancel(tid):
+    """清掉取消标记（任务结束后调用，避免文件堆积）。
+
+    返回 True = 删掉了 / False = 本来就没有。
+    """
+    if not tid:
+        return False
+    try:
+        os.remove(os.path.join(CANCEL_DIR, str(tid)))
+        return True
+    except FileNotFoundError:
+        return False
+
+
 if __name__ == '__main__':
     # 自测
     import sys
