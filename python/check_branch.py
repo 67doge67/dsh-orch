@@ -19,6 +19,7 @@
   python check_branch.py <impl_module> <test_module> <cwd>
 """
 import sys, io, os, ast, json, subprocess
+from orch_env import build_env
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 try:
@@ -29,13 +30,6 @@ except Exception:
     PY = _sys.executable
 
 
-def _env():
-    e = os.environ.copy()
-    e['PYTHONIOENCODING'] = 'utf-8'
-    e['PYTHONUTF8'] = '1'
-    for k in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
-        e.pop(k, None)
-    return e
 
 
 def find_branches(src_path):
@@ -163,7 +157,7 @@ def check_branch(impl_module, test_module, cwd, min_ratio=0.80):
     runner = os.path.join(cwd, '_br_runner.py')
     io.open(runner, 'w', encoding='utf-8').write(RUNNER)
     try:
-        e = _env()
+        e = build_env()
         e['ORCH_DIR'] = os.path.dirname(os.path.abspath(__file__))
         p = subprocess.run([PY, runner, cwd, impl_module, test_module],
                            capture_output=True, timeout=180, env=e)

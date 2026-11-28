@@ -14,6 +14,7 @@
   → 报出具体行号，供人判断哪些是漏测的关键行为
 """
 import sys, io, os, re, json, subprocess
+from orch_env import build_env
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 try:
@@ -24,16 +25,6 @@ except Exception:
     PY = _sys.executable
 
 
-def _env():
-    e = os.environ.copy()
-    e['PYTHONIOENCODING'] = 'utf-8'
-    e['PYTHONUTF8'] = '1'
-    for k in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
-        e.pop(k, None)
-    return e
-
-
-# 在子进程里跑：用 trace 记录被测模块执行了哪些行，输出 JSON
 RUNNER = r'''
 import sys, os, io, json, trace, unittest
 
@@ -106,7 +97,7 @@ def check_coverage(impl_module, test_module, cwd, min_ratio=0.95):
     runner_path = os.path.join(cwd, '_cov_runner.py')
     io.open(runner_path, 'w', encoding='utf-8').write(RUNNER)
     try:
-        _e = _env()
+        _e = build_env()
         _e['ORCH_DIR'] = os.path.dirname(os.path.abspath(__file__))
         p = subprocess.run([PY, runner_path, cwd, impl_module, test_module, impl_path],
                            capture_output=True, timeout=180, env=_e)

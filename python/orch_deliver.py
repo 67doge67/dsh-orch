@@ -76,6 +76,7 @@ import subprocess
 import sys
 import time
 
+from orch_env import build_env
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 # 能探测的就别写死：解释器和 llm_chat 都从 orch_config 拿
@@ -98,29 +99,9 @@ except Exception:
     _ost = None
 AGENT = os.path.join(HERE, 'orch_agent.py')
 
-# 编译器目录：只在真的存在时才加进 PATH（不能写死开发机路径）
-_CXX_CANDIDATES = (
-    os.environ.get('ORCH_CXX_BIN'),
-    r'D:\Tools\w64devkit\w64devkit\bin',
-    r'C:\Tools\w64devkit\w64devkit\bin',
-)
-CXX_BIN = next((c for c in _CXX_CANDIDATES if c and os.path.isdir(c)), None)
+# 编译器目录由 lib 外的 orch_env.cxx_dirs() 统一管（2026-11-28）
 
 
-def _env():
-    env = os.environ.copy()
-    env['PYTHONIOENCODING'] = 'utf-8'
-    env['PYTHONUTF8'] = '1'
-    # 让模型能跑 g++ / python
-    env['PATH'] = CXX_BIN + os.pathsep + os.path.dirname(PY) + os.pathsep + env.get('PATH', '')
-    for k in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
-        env.pop(k, None)
-    return env
-
-
-# ---------------------------------------------------------------------------
-# ① 执行一轮（复用 orch_agent.py）
-# ---------------------------------------------------------------------------
 
 def _trace_one(ex):
     """算单轮的执行记录状态。返回 dict（不含跨轮合并）。"""
@@ -357,7 +338,7 @@ def run_attempt(model, task, workdir, max_seconds, allow, extra_argv=None,
         p = subprocess.run(
             argv,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env=_env(), cwd=workdir,
+            env=build_env(), cwd=workdir,
             timeout=max_seconds + timeout_pad,
         )
         out = (p.stdout or b'').decode('utf-8', errors='replace')
@@ -931,7 +912,7 @@ def run_verify(verify_spec, workdir, timeout=300):
         p = subprocess.run(
             cmd['argv'],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env=_env(), cwd=workdir, timeout=timeout,
+            env=build_env(), cwd=workdir, timeout=timeout,
         )
         dt = time.time() - t0
         out = (p.stdout or b'').decode('utf-8', errors='replace')

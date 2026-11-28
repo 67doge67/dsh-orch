@@ -6,6 +6,7 @@
   → 空实现跑一遍，如果还绿，说明断言是恒真的/写反的，裁判不可信
 """
 import sys, io, os, ast, json, subprocess, shutil
+from orch_env import build_env
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 try:
@@ -16,13 +17,6 @@ except Exception:
     PY = _sys.executable
 
 
-def _env():
-    e = os.environ.copy()
-    e['PYTHONIOENCODING'] = 'utf-8'
-    e['PYTHONUTF8'] = '1'
-    for k in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
-        e.pop(k, None)
-    return e
 
 
 def _count_assertions(test_path):
@@ -84,7 +78,7 @@ def _run_tests(test_module, cwd):
     if mod_arg.endswith('.py'):
         mod_arg = mod_arg[:-3]
     p = subprocess.run([PY, '-m', 'unittest', mod_arg, '-v'],
-                       capture_output=True, cwd=cwd, timeout=180, env=_env())
+                       capture_output=True, cwd=cwd, timeout=180, env=build_env())
     out = ((p.stdout or b'') + (p.stderr or b'')).decode('utf-8', errors='replace')
     total = nfail = nerr = nskip = 0
     for line in out.split('\n'):

@@ -25,6 +25,7 @@ import subprocess
 import sys
 import time
 
+from orch_env import build_env
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -37,51 +38,7 @@ except Exception:
 AGENT = os.path.join(HERE, 'orch_agent.py')
 
 
-def _cxx_dirs():
-    """找编译器目录，加进子进程 PATH。
 
-    优先级（2026-11-27 改）：
-      ① 环境变量 ORCH_CXX_BIN（显式指定，最可靠）
-      ② PATH 里已有 g++/gcc → 不需要额外加
-      ③ 常见位置兜底（w64devkit 等，存在才用）
-      ④ 都找不到 → 返回空，编译类任务会在验收阶段暴露失败
-
-    为什么改成这样：原来写死了 D:/Tools/w64devkit，
-    在别人的机器上不存在 → 测不出问题但编译失败，很难排查。
-    """
-    import os as _os
-    import shutil as _shutil
-
-    dirs = []
-    env_bin = _os.environ.get('ORCH_CXX_BIN')
-    if env_bin and _os.path.isdir(env_bin):
-        dirs.append(env_bin)
-
-    # PATH 里已经有就不用加
-    if not (_shutil.which('g++') or _shutil.which('gcc')):
-        for cand in (
-            r'D:/Tools/w64devkit/w64devkit\bin',
-            r'C:/Tools/w64devkit/w64devkit\bin',
-            '/usr/local/bin',
-            '/opt/homebrew/bin',
-        ):
-            if _os.path.isdir(cand):
-                dirs.append(cand)
-                break
-
-    return dirs
-
-def _env():
-    e = os.environ.copy()
-    e['PYTHONIOENCODING'] = 'utf-8'
-    e['PYTHONUTF8'] = '1'
-    for k in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
-        e.pop(k, None)
-    # 把 python 和 g++ 放进 PATH（run_cmd 要用）
-    extra = [os.path.dirname(PY)] + _cxx_dirs()
-    cur = e.get('PATH', '')
-    e['PATH'] = os.pathsep.join(extra + ([cur] if cur else []))
-    return e
 
 
 def safe_name(model):
@@ -132,7 +89,7 @@ def run_one(model, task, workdir, out_json, args):
         argv += ['--allow', args.allow]
 
     t0 = time.time()
-    p = subprocess.run(argv, capture_output=True, env=_env(),
+    p = subprocess.run(argv, capture_output=True, env=build_env(),
                        timeout=args.max_seconds + 300)
     dt = time.time() - t0
     out = ((p.stdout or b'') + (p.stderr or b'')).decode('utf-8', errors='replace')
@@ -304,7 +261,7 @@ def run_judge(judge_cmd_template, workdir):
     """跑对比脚本，返回 (result_dict_or_None, output_tail)"""
     cmd = judge_cmd_template.replace('{workdir}', workdir)
     try:
-        rc, _o, _e, _used = run_command(cmd, workdir, _env(), 1800)
+        rc, _o, _e, _used = run_command(cmd, workdir, build_env(), 1800)
         class _P: pass
         p = _P(); p.returncode = rc
         p.stdout = _o; p.stderr = _e

@@ -12,6 +12,7 @@
 失败 → 报 IMPL_UNUSABLE，明确区分于测试失败
 """
 import sys, io, os, ast, subprocess
+from orch_env import build_env
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 try:
@@ -22,13 +23,6 @@ except Exception:
     PY = _sys.executable
 
 
-def _env():
-    e = os.environ.copy()
-    e['PYTHONIOENCODING'] = 'utf-8'
-    e['PYTHONUTF8'] = '1'
-    for k in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
-        e.pop(k, None)
-    return e
 
 
 import hashlib
@@ -47,7 +41,7 @@ def _import_check_cached(impl_module, cwd, src_hash):
         os.path.abspath(cwd), _imp)
     try:
         p = subprocess.run([PY, '-c', code], capture_output=True, cwd=cwd,
-                           timeout=3, env=_env())
+                           timeout=3, env=build_env())
     except subprocess.TimeoutExpired:
         r = (False, 'IMPL_IMPORT_TIMEOUT 导入超时（3s）')
         _IMPORT_CACHE[key] = r

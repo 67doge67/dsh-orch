@@ -11,6 +11,7 @@
   python review_loop.py --task "..." --a provider:model --b provider:strong-model --rounds 3
 """
 import sys, io, os, json, subprocess, argparse, time, ast
+from orch_env import build_env
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 # 能探测的就别写死：解释器和 llm_chat 都从 orch_config 拿
@@ -72,13 +73,6 @@ def impl_rel_path(impl, lab):
     return name + '.py'
 
 
-def _env():
-    e = os.environ.copy()
-    e['PYTHONIOENCODING'] = 'utf-8'
-    e['PYTHONUTF8'] = '1'
-    for k in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
-        e.pop(k, None)
-    return e
 
 LLM = os.environ.get('DSH_LLM_CHAT') or LLM
 # A/B 迭代的工作目录：环境变量 → 当前工作目录下的 .orch-work

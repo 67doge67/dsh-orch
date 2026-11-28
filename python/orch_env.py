@@ -1,0 +1,120 @@
+"""orch_env.py —— 子进程统一环境（2026-11-28 从 8 个文件里抽出来）
+
+## 为什么有这个文件
+
+原来 `_env()` 在 8 个文件里各写一遍，而且**有 4 种写法**：
+
+    写法 1（5 个文件：check_branch / check_coverage / check_impl /
+            judge_discrimination / review_loop）
+        e = os.environ.copy()
+        PYTHONIOENCODING / PYTHONUTF8
+        清代理
+        —— 没有 PATH，子进程里跑不了 python / g++
+
+    写法 2（orch_agent.py）
+        同上 + _cxx_dirs() 加 PATH（有 PATH 检测，4 个兜底位置）← 最好
+
+    写法 3（orch_deliver.py）
+        env['PATH'] = CXX_BIN + os.pathsep + os.path.dirname(PY) + ...
+        —— CXX_BIN 可能是 None！
+
+    写法 4（run_many.py）
+        同写法 2（复制粘贴的）
+
+## 写法 3 是个真 bug（2026-11-28 验证）
+
+    CXX_BIN = next((c for c in _CXX_CANDIDATES if c and os.path.isdir(c)), None)
+    env['PATH'] = CXX_BIN + os.pathsep + ...      # ← CXX_BIN 是 None 时这里崩
+
+    实测：
+        这台机器 D:\\Tools\\w64devkit 存在 → CXX_BIN 有值 → 不崩
+        换台机器（没装 w64devkit）→ CXX_BIN = None → TypeError 崩
+
+    也就是说：orch_deliver.py 在**没装编译器的机器上，任何一次调用都会崩**，
+    而且崩在 _env() 里，看起来像「环境有问题」而不是「代码有 bug」。
+
+## 现在怎么用
+
+    from orch_env import build_env
+
+    env = build_env()              # 需要 PATH（要跑 python / g++）
+    env = build_env(need_path=False)   # 只跑 python 脚本，不需要编译器目录
+
+统一之后：
+    · 只有一处实现，改一处就全改
+    · CXX_BIN 为 None 的那个 bug 消失
+    · 5 个「写法 1」的文件现在也有 PATH 了（原来子进程里跑不了 python）
+"""
+
+import os
+import shutil
+
+# 清掉这些：国内 provider 直连，代理会干扰
+_PROXY_KEYS = ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy',
+               'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy')
+
+# 常见编译器位置（按顺序试，存在才用）
+# 为什么写多个：不能写死开发机路径，别人机器上要有兜底
+_CXX_CANDIDATES = (
+    r'D:/Tools/w64devkit/w64devkit/bin',
+    r'C:/Tools/w64devkit/w64devkit/bin',
+    '/usr/local/bin',
+    '/opt/homebrew/bin',
+)
+
+
+def cxx_dirs():
+    """找编译器目录，加进子进程 PATH。
+
+    优先级（2026-11-27 定的，这里原样保留）：
+      ① 环境变量 ORCH_CXX_BIN（显式指定，最可靠）
+      ② PATH 里已有 g++/gcc → 不需要额外加
+      ③ 常见位置兜底（w64devkit 等，存在才用）
+      ④ 都找不到 → 返回空列表，编译类任务会在验收阶段暴露失败
+
+    ★ 返回**列表**而不是 None —— 调用方用 `+ dirs` 拼接时不会崩。
+    """
+    dirs = []
+
+    env_bin = os.environ.get('ORCH_CXX_BIN')
+    if env_bin and os.path.isdir(env_bin):
+        dirs.append(env_bin)
+
+    # PATH 里已经有就不用加
+    if not (shutil.which('g++') or shutil.which('gcc')):
+        for cand in _CXX_CANDIDATES:
+            if os.path.isdir(cand):
+                dirs.append(cand)
+                break
+
+    return dirs
+
+
+def build_env(need_path=True, py_dir=None):
+    """造一个给子进程用的环境。
+
+    @param need_path  true（默认）= 把 python 和编译器目录加进 PATH，
+                      这样子进程里 `python x.py` / `g++ x.cpp` 能跑
+    @param py_dir     当前 python 解释器所在目录（不传则自动从 sys.executable 取）
+    @return dict（可以直接传给 subprocess 的 env）
+
+    ★ 每个调用都返回**新 dict**（不共享），避免一个调用改脏另一个。
+    """
+    e = os.environ.copy()
+    e['PYTHONIOENCODING'] = 'utf-8'
+    e['PYTHONUTF8'] = '1'
+
+    for k in _PROXY_KEYS:
+        e.pop(k, None)
+
+    if need_path:
+        if py_dir is None:
+            import sys
+            py_dir = os.path.dirname(sys.executable)
+        parts = [py_dir] + cxx_dirs()
+        cur = e.get('PATH', '')
+        if cur:
+            parts.append(cur)
+        e['PATH'] = os.pathsep.join([p for p in parts if p])
+
+    return e

@@ -49,6 +49,7 @@
 要真隔离，只有一条路：换一个用户 / 换一台机器 / 用 OS 级沙箱。
 """
 import sys, io, os, json, time, re, shutil, subprocess, argparse
+from orch_env import build_env
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -115,51 +116,7 @@ MAX_READ = 24000       # 单次 read_file 最多返回多少字符
 MAX_CMD_OUT = 6000     # run_cmd 输出最多返回多少字符
 
 
-def _cxx_dirs():
-    """找编译器目录，加进子进程 PATH。
 
-    优先级（2026-11-27 改）：
-      ① 环境变量 ORCH_CXX_BIN（显式指定，最可靠）
-      ② PATH 里已有 g++/gcc → 不需要额外加
-      ③ 常见位置兜底（w64devkit 等，存在才用）
-      ④ 都找不到 → 返回空，编译类任务会在验收阶段暴露失败
-
-    为什么改成这样：原来写死了 D:/Tools/w64devkit，
-    在别人的机器上不存在 → 测不出问题但编译失败，很难排查。
-    """
-    import os as _os
-    import shutil as _shutil
-
-    dirs = []
-    env_bin = _os.environ.get('ORCH_CXX_BIN')
-    if env_bin and _os.path.isdir(env_bin):
-        dirs.append(env_bin)
-
-    # PATH 里已经有就不用加
-    if not (_shutil.which('g++') or _shutil.which('gcc')):
-        for cand in (
-            r'D:/Tools/w64devkit/w64devkit\bin',
-            r'C:/Tools/w64devkit/w64devkit\bin',
-            '/usr/local/bin',
-            '/opt/homebrew/bin',
-        ):
-            if _os.path.isdir(cand):
-                dirs.append(cand)
-                break
-
-    return dirs
-
-def _env():
-    e = os.environ.copy()
-    e['PYTHONIOENCODING'] = 'utf-8'
-    e['PYTHONUTF8'] = '1'
-    for k in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
-        e.pop(k, None)
-    # 把 python 和 g++ 的目录放进 PATH，否则子进程里 run_cmd('python ...') 找不到
-    extra = [os.path.dirname(PY)] + _cxx_dirs()
-    cur = e.get('PATH', '')
-    e['PATH'] = os.pathsep.join(extra + ([cur] if cur else []))
-    return e
 
 
 def _dir_fingerprint(workdir):
@@ -302,7 +259,7 @@ def call_llm(provider, model, messages, tools, max_tokens=8000, timeout=600):
                   if _custom_base_for(provider, model) else []) + [
              '--full-json', '--max-tokens', str(max_tokens),
              '--timeout', str(timeout)],
-            capture_output=True, env=_env(), timeout=timeout + 60)
+            capture_output=True, env=build_env(), timeout=timeout + 60)
         out = (p.stdout or b'').decode('utf-8', errors='replace')
         err = (p.stderr or b'').decode('utf-8', errors='replace')
         # FULLJSON 在 stderr
@@ -785,7 +742,7 @@ def exec_tool(name, args, workdir, allowed_cmds):
                 r = subprocess.run(
                     [py, '-u', vision_script, '--image', p_img,
                      '--task', q, '--json'],
-                    capture_output=True, timeout=300, env=_env())
+                    capture_output=True, timeout=300, env=build_env())
                 raw = (r.stdout or b'').decode('utf-8', 'replace').strip()
                 if not raw:
                     err = (r.stderr or b'').decode('utf-8', 'replace')[:200]
@@ -871,7 +828,7 @@ def exec_tool(name, args, workdir, allowed_cmds):
                     _shelled.append(c)
 
                 rc, _o, _e, _used_shell = run_command(
-                    cmd, workdir, _env(), 300, on_shell=_note_shell)
+                    cmd, workdir, build_env(), 300, on_shell=_note_shell)
                 out = (_o + _e).decode('utf-8', errors='replace')
                 if _used_shell:
                     audit_write('run_cmd_shell', {
