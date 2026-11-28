@@ -478,7 +478,23 @@ class Handler(BaseHTTPRequestHandler):
                 if not oslots:
                     self._json({'ok': False, 'msg': 'orch_slots 没加载'}, 500)
                     return
-                ok, msg = oslots.set_slot(
+                # ★ 2026-11-28 修（府主报的：「每次点换人都报内部错误」）：
+                #
+                #   原来调的是 `oslots.set_slot(...)` —— **这个名字不存在**。
+                #   orch_slots.py 是 orch_config 的兼容层，它导出的名字是：
+                #       get_model / get_fallback / **set_model** / list_slots
+                #   真正叫 set_slot 的是 orch_config.py（兼容层没转发这个名字）。
+                #
+                #   所以「换人」按钮 100% 失败，报
+                #       module 'orch_slots' has no attribute 'set_slot'
+                #   —— 和府主截图一致。
+                #
+                #   ★ 为什么一直没被发现：torch_doctor / e2e_deliver 那些自检
+                #     都不走面板的这条路径（它们直接调 orch_deliver），
+                #     46 项体检也覆盖不到「面板某个按钮能不能用」。
+                #
+                #   修法：用兼容层真实存在的 set_model（它内部转给 _cfg.set_slot）。
+                ok, msg = oslots.set_model(
                     data.get('name', ''),
                     model=data.get('model'),
                     fallback=data.get('fallback'),
