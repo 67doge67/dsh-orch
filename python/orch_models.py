@@ -174,6 +174,9 @@ def remove_key(name):
 # ---------------------------------------------------------------------------
 # 增删模型
 # ---------------------------------------------------------------------------
+# ★ 2026-11-28 去本机化：strengths / weaknesses 是**用户自己填的**说明文字，
+#   插件不预设、不参与选模型（选模型只看 task_routing 的顺序）。
+#   模型强弱由：① 用户填；② orch_probe 实测（T1-T5）+ position 字段。
 def add_model(desc, name, base_url, model_id, api_key='', model_name='',
               context_window=None, note='', strengths=None, weaknesses=None,
               use_for=''):

@@ -8,30 +8,47 @@
       "③ 面板「模型」页也能加（会自动跑探针+评估+归档）"
     ],
     "structure": {
-      "models": "模型注册表：{模型名: {provider, tier, cost_per_1m_in, strengths, ...}}",
-      "task_routing": "路由表：{任务类型: {难度档: [模型名, ...]}}",
-      "routing_policy": "可选：记录你为什么这么排（写给自己或团队看）"
+      "models": "模型注册表：{模型名: {provider, available, cost_per_1m_in, vision}}。★ 不要填 tier / strengths / weaknesses —— 2026-11-28 起代码不读它们了（模型换代太快，写死的强弱半年就错）。",
+      "task_routing": "路由表：{任务类型: {难度档: [模型名, ...]}}。★ 这是**唯一**决定「派给谁」的地方 —— 数组顺序就是优先级，第一个是首选。",
+      "routing_policy": "可选：记录你为什么这么排（写给自己或团队看）。代码不读它，纯给人读。"
     },
     "example": {
       "models": {
         "deepseek:deepseek-chat": {
           "provider": "deepseek",
-          "tier": "worker",
+          "available": true,
           "cost_per_1m_in": 0.14,
-          "strengths": "（你自己填）",
-          "weaknesses": "（你自己填）"
+          "vision": {
+            "image": false,
+            "video": false,
+            "source": "未测"
+          }
         }
       },
       "task_routing": {
         "code_write": {
           "easy": [
-            "deepseek:deepseek-chat"
+            "你的一个便宜模型"
           ],
           "hard": [
-            "（换成你最强的那个）"
+            "你的一个强模型"
           ]
         }
-      }
+      },
+      "_note": "模型名换成**你本机真有的**。强弱不用标 —— 数组顺序就是你的判断：你觉得谁强就排前面。"
+    },
+    "_no_tier_policy": {
+      "what": "这张表不含任何模型强弱判断（2026-11-28 起）",
+      "why": "模型三个月一换代，写死的强弱表半年就成负债。（项目负责人：「模型的强弱应该让装了的人自己判断，或者装了的人的机子上面的模型自己判」）",
+      "how_you_express_strength": "**数组顺序** —— task_routing 里你排第几，代码就按这个顺序试。",
+      "how_machine_judges": "跑 orch_probe 实测（真发请求，记录 ok / 延迟 / vision 支持），不是按名字猜。",
+      "removed_fields": [
+        "tier",
+        "strengths",
+        "weaknesses",
+        "evidence",
+        "layer"
+      ]
     }
   },
   "version": 1,

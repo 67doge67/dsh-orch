@@ -200,9 +200,9 @@ PAGE = r'''<!DOCTYPE html>
         </label>
       </div>
       <div class="form" style="margin-top:12px">
-        <label>擅长<span class="hint">逗号分隔，可以留空</span>
+        <label>擅长<span class="hint">你的判断，可以留空 —— 插件不预设任何模型强弱</span>
           <input id="f-strengths" placeholder="批量处理, 输出格式干净, 便宜" autocomplete="off"></label>
-        <label>不适合 / 已知毛病<span class="hint">逗号分隔，用几次再回来补</span>
+        <label>不适合 / 已知毛病<span class="hint">用几次再回来补；也可以跑 orch_probe 看实测结果</span>
           <input id="f-weaknesses" placeholder="会扇思考, 长篇会跑题" autocomplete="off"></label>
       </div>
       <div style="margin-top:14px;display:flex;gap:10px;align-items:center">
@@ -235,9 +235,9 @@ PAGE = r'''<!DOCTYPE html>
           <input id="n-name" placeholder="GPT-6.1 Sol" autocomplete="off"></label>
         <label>用途<span class="hint">拿它干什么</span>
           <input id="n-usefor" placeholder="实干：写代码" autocomplete="off"></label>
-        <label>擅长<span class="hint">逗号分隔</span>
+        <label>擅长<span class="hint">你的判断（插件不预设）</span>
           <input id="n-strengths" placeholder="写代码稳, token 省" autocomplete="off"></label>
-        <label>不适合／毛病<span class="hint">逗号分隔</span>
+        <label>不适合／毛病<span class="hint">你的判断</span>
           <input id="n-weaknesses" placeholder="响应慢" autocomplete="off"></label>
       </div>
       <div style="margin-top:12px;display:flex;gap:10px;align-items:center">
