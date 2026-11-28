@@ -227,6 +227,50 @@ def build_fresh_messages(task, workdir, progress, round_no):
     ]
 
 
+# ============================================================
+# 父进程存活检测（2026-11-29 加）
+# ============================================================
+#
+# ★ 问题（实测确证）：
+#   orch_deliver 用 subprocess.run() 起 orch_agent，然后阻塞等它。
+#   如果 orch_deliver 崩了 / 被 Ctrl+C / 被 kill：
+#     Windows 上**没有**「父死子亡」这回事
+#     实测：父进程死后 6 秒，子进程还在跑（继续烧 token、写半成品）
+#
+# ★ 为什么不能用 os.getppid()：
+#   实测：Windows 上父进程死了，getppid() 仍然返回原来的死号 → 判不出来
+#
+# ★ 可靠判据（实测有效）：
+#   Windows: OpenProcess + GetExitCodeProcess（拿不到句柄 / 退出码 != 259 = 没了）
+#   POSIX  : os.kill(pid, 0)
+#
+# ★ 只报「父进程不在」，不杀父进程 —— 孩子知道爸爸没了就自己收工。
+
+def parent_alive(pid):
+    """这个 PID 还活着吗。查不了的时候返回 True（宁可继续跑，别乱退）。"""
+    if not pid or pid <= 0:
+        return True
+    try:
+        if os.name == 'nt':
+            import ctypes
+            h = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
+            if not h:
+                return False
+            try:
+                code = ctypes.c_ulong()
+                if not ctypes.windll.kernel32.GetExitCodeProcess(
+                        h, ctypes.byref(code)):
+                    return True
+                return code.value == 259   # STILL_ACTIVE
+            finally:
+                ctypes.windll.kernel32.CloseHandle(h)
+        else:
+            os.kill(int(pid), 0)
+            return True
+    except Exception:
+        return True    # 查不了 → 不下结论（宁可继续跑）
+
+
 def call_llm(provider, model, messages, tools, max_tokens=8000, timeout=600):
     """调一次模型，返回 (text, tool_calls, usage)"""
     import tempfile
@@ -931,6 +975,12 @@ def split_model(spec):
     if m.startswith('gemini'):
         return 'gemini', spec
     return 'provider', spec
+# 启动时记下父进程 PID（后面每轮检查它还活不活）
+# ★ 2026-11-29：Windows 上父进程死了 Windows 不会杀子进程，
+#   agent 会变孤儿继续烧 token。每 3 轮查一次这个 PID。
+_ORIG_PPID = os.getppid()
+
+
 def main():
     ap = argparse.ArgumentParser(description='通用 agent 循环')
     ap.add_argument('--model', required=True, help='模型，如 your-model 或 provider:model')
@@ -1090,6 +1140,16 @@ def main():
             stop_reason = 'cancelled'
             print('  ⏹ 收到停止请求，停在第 %d 轮' % (rd - 1))
             break
+
+        # ★ 2026-11-29 加：每 3 轮查一次「爸爸还在吗」。
+        #   实测：父进程崩了，Windows 不会杀子进程 → agent 变孤儿继续烧钱。
+        #   这比「让父进程 kill 子进程」可靠：父进程被 SIGKILL 也有效。
+        if rd == rounds + 1 or rd % 3 == 1:
+            if _ORIG_PPID and not parent_alive(_ORIG_PPID):
+                stop_reason = 'parent_gone'
+                print('  ⚠ 父进程（%d）已经不在了，自己停在第 %d 轮'
+                      % (_ORIG_PPID, rd - 1))
+                break
 
         if time.time() - t0 > a.max_seconds:
             stop_reason = 'max_seconds'
