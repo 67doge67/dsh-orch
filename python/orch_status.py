@@ -36,6 +36,10 @@
     ost.set_progress(tid, round=1, verify='pending')
     ost.finish(tid, 'pass', tokens_in=..., tokens_out=...)
 """
+import contextlib
+import os
+import time
+import uuid
 import io
 import json
 import os
@@ -53,6 +57,82 @@ except Exception:
 STATUS_FILE = os.path.join(_DSH_HOME, 'orch-status.json')
 LOCK_FILE = STATUS_FILE + '.lock'
 MAX_FINISHED = 20
+
+
+# ============================================================
+# 文件锁（2026-11-29 加，SOL 评估后定的）
+# ============================================================
+#
+# ★ 问题：`_write` 是原子写（tmp + os.replace），所以**读不会读到半个文件**。
+#   但 `begin()` / `note()` / `finish()` 全是「读 → 改 → 写」三步：
+#
+#       进程A: _read() → 改 → _write()
+#       进程B:      _read() → 改 → _write()      ← 覆盖了 A 的改动
+#
+#   实测存在多条并发路径：
+#     · 面板（cancelling 标记、清理）
+#     · orch_deliver（begin/finish）
+#     · orch_agent（set_progress）
+#     · 体检/测试
+#   所以必须加锁。LOCK_FILE 这个常量早就定义了，但从没用过。
+#
+# ★ 为什么不用 SQLite（SOL 建议过）：
+#   保守方案 —— orch-status.json 已经被面板 / JS 工具 / 测试读了很多版本，
+#   换 SQLite 是三个前端一起改。先加锁，语义等价的收益拿到；
+#   如果以后并发压力真的大到 JSON 扛不住，再换存储层。
+#
+# ★ 跨平台：
+#   Windows 用 msvcrt.locking（阻塞式），POSIX 用 fcntl.flock。
+#   两边都**阻塞等**，等不到就超时抛异常 —— 不静默放弃。
+
+import contextlib
+
+_LOCK_TIMEOUT = 10.0      # 秒。等不到锁就抛，不静默跳过
+
+
+@contextlib.contextmanager
+def _file_lock(timeout=_LOCK_TIMEOUT):
+    """独占锁。超时抛 TimeoutError（**不静默** —— 调用方必须知道）。"""
+    os.makedirs(os.path.dirname(LOCK_FILE), exist_ok=True)
+    f = io.open(LOCK_FILE, 'a+b')
+    locked = False
+    t0 = time.time()
+    try:
+        while True:
+            try:
+                if os.name == 'nt':
+                    import msvcrt
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                    locked = True
+                    break
+                else:
+                    import fcntl
+                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    locked = True
+                    break
+            except (OSError, IOError):
+                if time.time() - t0 > timeout:
+                    raise TimeoutError(
+                        '等状态文件锁超时（%.0f 秒）：%s' % (timeout, LOCK_FILE))
+                time.sleep(0.05)
+        yield
+    finally:
+        if locked:
+            try:
+                if os.name == 'nt':
+                    import msvcrt
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            except Exception:
+                pass
+        try:
+            f.close()
+        except Exception:
+            pass
 
 
 def _now():
@@ -96,24 +176,38 @@ def _write(d):
 
 
 def begin(kind, model, task, workdir='', provider=''):
-    """开始一个任务。返回 task_id。"""
+    """开始一个任务。返回 task_id。
+
+    ★ 2026-11-29：整段包进 _file_lock —— 原来是「_read() → 改 → _write()」三步，
+      两个进程同时进来会互相覆盖（后写的赢，先写的那条任务凭空消失）。
+    """
     tid = uuid.uuid4().hex[:12]
-    d = _read()
-    d['tasks'][tid] = {
-        'id': tid,
-        'kind': kind,
-        'model': model,
-        'provider': provider or _guess_provider(model),
-        'task': (task or '')[:120],
-        'workdir': workdir,
-        'status': 'running',
-        'started': _now(),
-        'ended': None,
-        'progress': {'round': 0, 'verify': 'pending'},
-        'tokens': {'in': 0, 'out': 0},
-        'notes': [],
-    }
-    _write(d)
+    with _file_lock():
+        d = _read()
+        d['tasks'][tid] = {
+            'id': tid,
+            'kind': kind,
+            'model': model,
+            'provider': provider or _guess_provider(model),
+            'task': (task or '')[:120],
+            'workdir': workdir,
+            'status': 'running',
+            # ★ SOL 要求的状态机字段（2026-11-29 加）
+            #   state 是「执行状态」，conclusion 是「验收结论」，两者分开：
+            #     state 未到终态时 conclusion 必须是 None
+            #     （「还没完成」不是 unverified —— 那是「验收做完了但不可信」）
+            'state': 'running',
+            'conclusion': None,
+            'started': _now(),
+            'ended': None,
+            'progress': {'round': 0, 'verify': 'pending'},
+            'tokens': {'in': 0, 'out': 0},
+            'notes': [],
+        }
+        ok = _write(d)
+    if not ok:
+        # ★ 不静默：写失败意味着面板看不到这条任务
+        raise IOError('_write 失败，状态没落盘（面板会看不到这条任务）')
     return tid
 
 
