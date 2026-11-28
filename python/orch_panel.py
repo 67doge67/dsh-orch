@@ -616,13 +616,24 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 _running = 0
                 try:
+                    # ★ 2026-11-28 修（orch_ui_smoke.py 抓到的）：
+                    #   原来这里写 `_os_.all_tasks()` —— **orch_status 没有这个函数**
+                    #   （它有 begin / finish / note / set_progress / cleanup_stale）。
+                    #   靠 hasattr 兜住了不会崩，但 running 永远 0，
+                    #   FAB 徽标就永远不亮。
+                    #
+                    #   正确做法：直接读 STATUS_FILE 里的 tasks
+                    #   （tasks 里 status 是 'running' 的就是在跑的）。
                     import orch_status as _os_
-                    _d = _os_.all_tasks() if hasattr(_os_, 'all_tasks') else {}
-                    if isinstance(_d, dict):
-                        _running = sum(
-                            1 for v in _d.values()
-                            if isinstance(v, dict)
-                            and v.get('status') in ('running', 'pending'))
+                    _d = {}
+                    p = getattr(_os_, 'STATUS_FILE', None)
+                    if p and os.path.exists(p):
+                        _d = json.loads(io.open(p, encoding='utf-8').read())
+                    _tasks = (_d.get('tasks') or {})
+                    _running = sum(
+                        1 for v in _tasks.values()
+                        if isinstance(v, dict)
+                        and v.get('status') in ('running', 'pending'))
                 except Exception:
                     _running = 0
                 _body = json.dumps(

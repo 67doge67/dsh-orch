@@ -30,7 +30,8 @@
     "orch_live.py",
     "orch_livecheck.py",
     "orch_makecheck.py",
-    "orch_history.py"
+    "orch_history.py",
+    "orch_ui_smoke.py"
   ],
   "dsh": {
     "bundle": {

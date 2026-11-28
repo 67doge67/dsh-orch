@@ -362,6 +362,52 @@ def check_tools():
         '少于 10 个说明有工具的注册被改坏了。'
         '⚠ 这条只证明源码自洽，不证明 DSH 认它 —— 下面那条才验')
 
+    # ①-a 面板 UI 冒烟：调用的名字 + 三种 origin 的读写（2026-11-28 加）
+    #
+    # 为什么单独一条（府主点了几下按钮就挖出 5 个 bug）：
+    #   46 项体检 + 18 个测试 + CI 14 步 + 六轮外部评审，一个都没抓到。
+    #   因为它们测的是「代码对不对」，用户测的是「按钮能不能用」。
+    #
+    # 这条覆盖其中能自动化的部分：
+    #   · orch_panel.py 里 oslots.xxx / omod.xxx 调的名字，模块真的有吗
+    #   · 三种 origin（dsh-app:// / http://127.0.0.1 / 外部）下的 GET/POST
+    #
+    # ★ 判据（已验证）：把 LOCAL_ORIGIN_RE 改回只认 http，
+    #   或把 set_model 改回 set_slot —— 这条必须红。
+    _ui = os.path.join(HERE, 'orch_ui_smoke.py')
+    if not os.path.exists(_ui):
+        add(cat, '面板 UI 冒烟（三种 origin）', False,
+            'orch_ui_smoke.py 不存在 —— 这是没验，不是通过')
+    else:
+        try:
+            import subprocess as _sp3
+            _r3 = _sp3.run([sys.executable, '-u', _ui, '--json'],
+                           capture_output=True, timeout=300,
+                           env={**os.environ, 'PYTHONIOENCODING': 'utf-8'})
+            _o3 = ((_r3.stdout or b'') + (_r3.stderr or b'')).decode(
+                'utf-8', 'replace')
+            _parsed3 = None
+            try:
+                _parsed3 = json.loads(
+                    _o3[_o3.find('{'):_o3.rfind('}') + 1])
+            except Exception:
+                pass
+            if _parsed3 is None:
+                add(cat, '面板 UI 冒烟（三种 origin）', False,
+                    '输出解析不了：%s' % _o3[-200:].replace('\n', ' '))
+            else:
+                _res3 = _parsed3.get('results') or []
+                _bad3 = [x for x in _res3 if not x.get('ok')]
+                add(cat, '面板 UI 冒烟（三种 origin）', not _bad3,
+                    ('✗ ' + '; '.join(
+                        (x.get('name') or '')[:34] for x in _bad3[:2]))
+                    if _bad3 else '全部 %d 项通过' % len(_res3),
+                    '这些是「静态检查抓不到、用户点一下才发现」的类型：'
+                    'origin 不认 dsh-app:// / 调了不存在的方法 / token 缺失')
+        except Exception as e:
+            add(cat, '面板 UI 冒烟（三种 origin）', False,
+                '跑不起来：%s' % str(e)[:100])
+
     # ①-b 静态检查：lib/ 下用了 Node 内置但没 import 的（2026-11-28 加）
     #
     # 为什么单独一条（外部评审 Claude 抓到的真 bug）：
@@ -1148,6 +1194,26 @@ def check_counts_docs():
                 t = io.open(p, encoding='utf-8', errors='replace').read()
             except Exception:
                 continue
+
+            # ★ 2026-11-28 修：**跳过注释行**。
+            #
+            #   原来这里扫整个文件内容，连 `# 原来这里写死「体检 34 项」`
+            #   这种**说明为什么改**的注释也当成「文档数字」，
+            #   于是每次修完数字，注释里的旧数字又被抓出来，陷入死循环。
+            #
+            #   实测：我改了 orch_publish.py 里的 34 → 47，
+            #   结果它报「orch_publish.py:276 说 34 项体检（实际 47）」——
+            #   而那一行是注释「★ 原来这里写死体检 34 项」，
+            #   是我解释这段修改的历史，不是文档承诺。
+            #
+            #   注释里的数字不是承诺，跳过它。
+            #   （挖掉但保留行号：用空行替换，这样报错位置还是对的）
+            _lines = t.split('\n')
+            for _i, _ln in enumerate(_lines):
+                if _ln.lstrip().startswith('#'):
+                    _lines[_i] = ''
+            t = '\n'.join(_lines)
+
             for m in PAT.finditer(t):
                 n = int(m.group(1) or m.group(2))
                 if n != n_tests:

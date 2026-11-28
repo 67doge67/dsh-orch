@@ -233,6 +233,10 @@ jobs:
         shell: bash
         run: python tests/import_check.py
 
+      - name: 面板 UI 冒烟（三种 origin 下的读写 + 调用名交叉检查）
+        shell: bash
+        run: python orch_ui_smoke.py
+
       - name: 突变测试（测试本身有判别力）
         shell: bash
         run: |

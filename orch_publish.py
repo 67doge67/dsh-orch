@@ -270,6 +270,58 @@ def show_next():
         print('  推送：git push -u origin main')
 
 
+def _count_doctor_checks():
+    """动态读体检项数 —— 不写死，加一项体检不用改发布脚本。
+
+    ★ 2026-11-28 加：原来这里把项数写死在文案字符串里，
+      后来加到 46 / 47 项，文案一直没跟上，
+      是 readme_check.py 抓到「orch_publish.py 里那个数字过时」。
+    """
+    import json as _j
+    import os as _o
+    p = _o.path.join(_o.path.dirname(_o.path.abspath(__file__)),
+                     'orch_doctor.py')
+    try:
+        r = subprocess.run([sys.executable, p, '--list', '--json'],
+                           capture_output=True, timeout=60,
+                           env={**_o.environ, 'PYTHONIOENCODING': 'utf-8'})
+        out = ((r.stdout or b'') + (r.stderr or b'')).decode(
+            'utf-8', 'replace')
+        d = _j.loads(out[out.find('{'):out.rfind('}') + 1])
+        n = len(d.get('checks') or [])
+        if n:
+            return n
+    except Exception:
+        pass
+    return 47   # 兜底（宁可写个数字，也不能让发布脚本崩）
+
+
+def _count_node_tests():
+    """数 Node 测试：跑一次 --test 拿 pass 数，不行就用兜底值。
+
+    ★ 这个文件里没有 NODE / ROOT 常量（它只负责 git 操作），
+      所以自己找 node、自己算根目录；找不到就用兜底值，
+      绝不让「数测试」这件事把发布流程搞崩。
+    """
+    try:
+        import shutil as _sh
+        node = _sh.which('node') or 'node'
+        root = os.path.dirname(os.path.abspath(__file__))
+        r = subprocess.run([node, '--test',
+                            os.path.join(root, 'tests', 'contract.test.mjs'),
+                            os.path.join(root, 'tests', 'examples.test.mjs')],
+                           capture_output=True, timeout=120)
+        out = ((r.stdout or b'') + (r.stderr or b'')).decode(
+            'utf-8', 'replace')
+        import re as _re
+        m = _re.search(r'pass (\d+)', out)
+        if m:
+            return int(m.group(1))
+    except Exception:
+        pass
+    return 18
+
+
 def main():
     ap = argparse.ArgumentParser(description='装完 Git 后，一条命令把仓库初始化好')
     ap.add_argument('--message', '-m', default='',
@@ -302,7 +354,8 @@ def main():
         '- 视觉：本地 qwen3-vl 优先，无本地则自动降级云端\n'
         '- 槽位可自由定义 / 替换 / 交换（@引用，防循环）\n'
         '- 一条命令安装（orch_setup.py）+ 插件自检（orch_doctor.py）\n'
-        '- 18 个 Node 测试 + 端到端 10 项 + 体检 34 项'
+        '- %d 个 Node 测试 + 端到端 %d 项 + 体检 %d 项'
+        % (_count_node_tests(), 10, _count_doctor_checks())
     )
 
     if not do_commit(msg, dry=a.dry_run):
