@@ -175,6 +175,93 @@ def _write(d):
         return False
 
 
+def pid_alive(pid):
+    """这个 PID 还活着吗。查不了返回 True（宁可保守，别乱清）。"""
+    if not pid or pid <= 0:
+        return True
+    try:
+        if os.name == 'nt':
+            import ctypes
+            h = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
+            if not h:
+                return False
+            try:
+                code = ctypes.c_ulong()
+                if not ctypes.windll.kernel32.GetExitCodeProcess(
+                        h, ctypes.byref(code)):
+                    return True
+                return code.value == 259      # STILL_ACTIVE
+            finally:
+                ctypes.windll.kernel32.CloseHandle(h)
+        os.kill(int(pid), 0)
+        return True
+    except Exception:
+        return True
+
+
+def cleanup_abandoned(max_age_seconds=0):
+    """把「进程已经不在」的在跑任务标成 abandoned。
+
+    ★ 为什么要这个（2026-11-29，SOL 步骤 4）：
+      DSH 重启 / 进程被杀之后，orch-status.json 里的 tasks 会**永远留着**
+      那些任务（因为没进程去调 finish()）。
+      面板就一直显示「正在跑」，用户以为它在跑，其实早就没了。
+
+      实测过：我自己造的假任务、以及测试脚本的任务，都曾这样卡在面板上。
+
+    ★ 判据：任务里记了 pid，而那个 pid 已经不在了 → abandoned
+      · 没记 pid 的老任务 → **不动它**（无法判断，宁可保守）
+      · pid 还在 → 不动（它可能真的在跑）
+      · pid 已被复用（另一个进程占了这个号）→ 这条判不出来，需要
+        结合进程启动时间 —— 留给后面（SOL 说的「防 PID 复用」）
+
+    ★ 结论写 unverified：这是「生产中断」，不是「产物不合格」。
+    """
+    import time as _t
+    now = _t.time()
+    with _file_lock():
+        d = _read()
+        tasks = d.get('tasks') or {}
+        n_abandoned = 0
+        for tid, t in list(tasks.items()):
+            if not isinstance(t, dict):
+                continue
+            pid = t.get('pid')
+            if not pid:
+                continue          # 老任务，没记 pid → 不动
+            if pid_alive(pid):
+                continue          # 还活着 → 不动
+            # 可选：只清超过某年龄的（默认 0 = 全清）
+            if max_age_seconds:
+                started = t.get('started') or ''
+                try:
+                    import datetime as _dt
+                    t0 = _dt.datetime.strptime(started, '%Y-%m-%dT%H:%M:%S')
+                    if now - t0.timestamp() < max_age_seconds:
+                        continue
+                except Exception:
+                    pass
+            t['state'] = 'abandoned'
+            t['conclusion'] = 'unverified'
+            t['status'] = 'error'
+            t['ended'] = _now()
+            t['notes'] = (t.get('notes') or []) + [{
+                'at': _now(),
+                'text': ('进程（pid=%s）已经不在了 —— 标成 abandoned。'
+                         '结论 unverified（生产中断，不是产物不合格）。'
+                         % pid)}]
+            d.setdefault('finished_recent', []).insert(0, t)
+            del tasks[tid]
+            n_abandoned += 1
+        if n_abandoned:
+            # 只保留最近 MAX_FINISHED 条
+            d['finished_recent'] = d['finished_recent'][:MAX_FINISHED]
+            ok = _write(d)
+        else:
+            ok = True
+    return n_abandoned, ok
+
+
 def begin(kind, model, task, workdir='', provider=''):
     """开始一个任务。返回 task_id。
 
@@ -198,6 +285,9 @@ def begin(kind, model, task, workdir='', provider=''):
             #     （「还没完成」不是 unverified —— 那是「验收做完了但不可信」）
             'state': 'running',
             'conclusion': None,
+            # ★ 2026-11-29：记下发起进程的 pid ——
+            #   重启后 cleanup_abandoned() 靠它判断「这个任务还有人管吗」。
+            'pid': os.getpid(),
             'started': _now(),
             'ended': None,
             'progress': {'round': 0, 'verify': 'pending'},
@@ -347,24 +437,35 @@ def finish(tid, status, tokens_in=None, tokens_out=None, note_text=''):
 
 
 def cleanup_stale(max_age_seconds=7200):
-    """把超时还挂着 running 的任务标成 stale（进程被杀时不会调 finish）。"""
-    d = _read()
+    """把超时还挂着 running 的任务标成 stale（进程被杀时不会调 finish）。
+
+    ★ 2026-11-29：整段包进 _file_lock。
+      原来这里也是「读-改-写」三步裸露 —— 面板调它的同时
+      orch_deliver 可能在 begin()，两边会互相覆盖。
+    """
     import datetime as dt
-    now = dt.datetime.now()
-    changed = False
-    for tid, t in list(d['tasks'].items()):
-        try:
-            a = dt.datetime.strptime(t['started'], '%Y-%m-%dT%H:%M:%S')
-            if (now - a).total_seconds() > max_age_seconds:
-                t['status'] = 'stale'
-                t['ended'] = _now()
-                d['finished_recent'].insert(0, d['tasks'].pop(tid))
-                changed = True
-        except Exception:
-            pass
-    d['finished_recent'] = d['finished_recent'][:MAX_FINISHED]
-    if changed:
-        _write(d)
+    with _file_lock():
+        d = _read()
+        now = dt.datetime.now()
+        changed = False
+        for tid, t in list(d['tasks'].items()):
+            try:
+                a = dt.datetime.strptime(t['started'], '%Y-%m-%dT%H:%M:%S')
+                if (now - a).total_seconds() > max_age_seconds:
+                    t['status'] = 'stale'
+                    t['state'] = 'abandoned'
+                    t['conclusion'] = 'unverified'
+                    t['ended'] = _now()
+                    d['finished_recent'].insert(0, d['tasks'].pop(tid))
+                    changed = True
+            except Exception as _e:
+                # ★ 不静默：解析不了 started 说明这条记录坏了，要说一声
+                import sys as _s
+                _s.stderr.write('[orch_status] 清理时跳过一条坏记录 %s（%s）\n'
+                                % (tid, str(_e)[:60]))
+        d['finished_recent'] = d['finished_recent'][:MAX_FINISHED]
+        if changed:
+            _write(d)
     return changed
 
 

@@ -904,6 +904,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path.startswith('/api/status'):
             try:
+                # ★ 2026-11-29（SOL 步骤 4）：先清「进程已经不在」的任务，
+                #   再做时间维度的 stale 清理。两步分开，因为 _file_lock 不可重入。
+                try:
+                    _n_ab, _ = ost.cleanup_abandoned()
+                    if _n_ab:
+                        print('  （清理了 %d 个 abandoned 任务）' % _n_ab)
+                except Exception as _e_ab:
+                    print('  ⚠ abandoned 清理失败: %s' % str(_e_ab)[:100])
                 ost.cleanup_stale()
                 d = ost._read()
                 payload = json.dumps(d, ensure_ascii=False).encode('utf-8')
