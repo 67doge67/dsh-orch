@@ -483,6 +483,10 @@ def main():
     ap.add_argument('--fallback-model', default='',
                     help='验收失败后换谁重跑一次。不给就不升级')
     ap.add_argument('--max-seconds', type=int, default=1800, help='每轮上限，默认 1800')
+    ap.add_argument('--min-seconds', type=float, default=0,
+                    help='最少跑这么多秒（0 = 不要求）。'
+                         '主要用途：手动测试「停止」功能时，'
+                         '让任务活久一点，你才有时间点按钮。')
     ap.add_argument('--fallback-max-seconds', type=int, default=0,
                     help='升级那一轮的预算。默认 0 = 自动用 max-seconds × 1.5。'
                          '为什么：第一轮常常是因为时间不够失败的，'
@@ -701,7 +705,8 @@ def main():
     m1 = a.model
     r1 = run_attempt(m1, a.task, workdir, a.max_seconds, a.allow,
                      agent_script=a.agent_script or None,
-                    context_mode=a.context_mode, status_id=_tid)
+                    context_mode=a.context_mode, status_id=_tid,
+                     min_seconds=getattr(a, 'min_seconds', 0) or 0)
     r1['budget_seconds'] = a.max_seconds
     v1 = verify_with_tamper_check(a.verify, workdir, a.verify_timeout, verifier_snap,
                                   verify_before=True)
@@ -772,7 +777,8 @@ def main():
         )
         r2 = run_attempt(m2, task2, workdir, sec2, a.allow,
                          agent_script=a.agent_script or None,
-                    context_mode=a.context_mode, status_id=_tid)
+                    context_mode=a.context_mode, status_id=_tid,
+                     min_seconds=getattr(a, 'min_seconds', 0) or 0)
         v2 = verify_with_tamper_check(a.verify, workdir, a.verify_timeout, verifier_snap,
                                       verify_before=True)
         r2['budget_seconds'] = sec2
