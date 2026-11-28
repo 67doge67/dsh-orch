@@ -492,6 +492,104 @@ class Handler(BaseHTTPRequestHandler):
                         return
                 self._json({'ok': ok, 'msg': msg})
                 return
+            if self.path.startswith('/api/config/set'):
+                # ★ 2026-11-28 加（府主：「给我们的面板专门加一个设置页呗」）
+                #
+                # 只允许改**白名单里的路径** —— 不是「任意 JSON 路径都能写」。
+                # 理由：
+                #   · version 是配置结构版本，改错了 migration 会乱
+                #   · panel.port 改错会让面板下次起在别的端口，抽屉找不到
+                #   · slots 有专门的 /api/slots/set（会校验模型是否存在）
+                #
+                # 每一项都写清「改了要不要重启」，因为有几项是**加载时读一次**的。
+                import orch_config as _c
+                path_ = str(data.get('path') or '')
+                val = data.get('value')
+
+                ALLOWED = {
+                    # 面板
+                    'panel.autoStart': ('bool', False),
+                    # 默认行为
+                    'defaults.contextMode': ('enum:fresh,continue', False),
+                    'defaults.reviewSelf': ('bool', False),
+                    # 工具开关（⚠ 改了要重启 DSH）
+                    'tools.enabled': ('list', True),
+                    # 超时（秒）
+                    'timeouts.gate': ('int', False),
+                    'timeouts.gate_cheap': ('int', False),
+                    'timeouts.probe': ('int', False),
+                    'timeouts.dispatch': ('int', False),
+                    'timeouts.panel_api': ('int', False),
+                    # 路径
+                    'paths.python': ('str', True),
+                    'paths.orchestrator': ('str-or-null', True),
+                    'paths.gatekeeper_prompt': ('str', True),
+                }
+
+                if path_ not in ALLOWED:
+                    self._json({'ok': False,
+                                'msg': '不允许改这一项：%s（可改的见设置页）'
+                                       % path_}, 400)
+                    return
+
+                kind, need_restart = ALLOWED[path_]
+
+                # ---- 按类型校验 ----
+                ok_v, err = True, ''
+                if kind == 'bool':
+                    if not isinstance(val, bool):
+                        ok_v, err = False, '要 true / false'
+                elif kind.startswith('enum:'):
+                    allowed_vals = kind[5:].split(',')
+                    if val not in allowed_vals:
+                        ok_v, err = False, '只能是 %s' % ' / '.join(allowed_vals)
+                elif kind == 'int':
+                    try:
+                        val = int(val)
+                        if val < 0 or val > 86400:
+                            ok_v, err = False, '要在 0–86400 之间'
+                    except Exception:
+                        ok_v, err = False, '要一个整数（秒）'
+                elif kind == 'list':
+                    if not isinstance(val, list) or not val:
+                        ok_v, err = False, '要一个非空数组'
+                    else:
+                        KNOWN = ['dispatch', 'review', 'agent', 'many',
+                                 'models', 'gate', 'route', 'vision',
+                                 'deliver', 'check', 'pipeline']
+                        bad = [x for x in val if x not in KNOWN]
+                        if bad:
+                            ok_v, err = False, '不认识的工具：%s' % ', '.join(bad)
+                elif kind == 'str-or-null':
+                    if val is not None and not isinstance(val, str):
+                        ok_v, err = False, '要字符串或 null'
+                else:  # str
+                    if not isinstance(val, str):
+                        ok_v, err = False, '要字符串'
+
+                if not ok_v:
+                    self._json({'ok': False, 'msg': '%s：%s' % (path_, err)}, 400)
+                    return
+
+                # ---- 写入 ----
+                cfg = _c.load()
+                parts = path_.split('.')
+                cur = cfg
+                for part in parts[:-1]:
+                    if not isinstance(cur.get(part), dict):
+                        cur[part] = {}
+                    cur = cur[part]
+                cur[parts[-1]] = val
+                _c.save(cfg)
+
+                self._json({
+                    'ok': True,
+                    'msg': '%s 已改成 %s%s'
+                           % (path_, ('%r' % val),
+                              '（**要重启 DSH 才生效**）' if need_restart else ''),
+                    'needRestart': need_restart,
+                })
+                return
             if self.path.startswith('/api/slots/set'):
                 if not oslots:
                     self._json({'ok': False, 'msg': 'orch_slots 没加载'}, 500)

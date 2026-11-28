@@ -164,6 +164,8 @@ PAGE = r'''<!DOCTYPE html>
     <button class="tab" data-tab="slots"
               title="给模型换工位：每个活（评审员 / 分诊…）坐着哪个模型">岗位</button>
     <button class="tab" data-tab="usage"
+      <button class="tab" data-tab="settings"
+              title="改插件设置：自启 / 默认模式 / 工具开关 / 超时 / 路径">设置</button>
               title="看 token 花在哪儿：按模型 / 按小时 / 输入最大的几次">用量</button>
   </div>
 
@@ -331,6 +333,14 @@ PAGE = r'''<!DOCTYPE html>
   </div>
 
   <!-- ===== 用量页 ===== -->
+  <div id="page-settings" style="display:none">
+    <h2>设置 <span style="font-size:12px;color:#5a6273;font-weight:400">
+      改完立刻生效（标「要重启」的除外）</span></h2>
+    <div id="settings-body">
+      <div class="empty">加载中…</div>
+    </div>
+  </div>
+
   <div id="page-usage" style="display:none">
     <h2>用量 <span id="usage-day" style="color:var(--dim);font-size:13px"></span></h2>
     <div class="sub" style="margin-bottom:12px">
@@ -443,9 +453,11 @@ document.querySelectorAll('.tab').forEach(btn => {
     document.getElementById('page-models').style.display = t === 'models' ? '' : 'none';
     document.getElementById('page-slots').style.display = t === 'slots' ? '' : 'none';
     document.getElementById('page-usage').style.display = t === 'usage' ? '' : 'none';
+    document.getElementById('page-settings').style.display = t === 'settings' ? '' : 'none';
     if (t === 'models') loadModels();
     if (t === 'slots') loadSlots();
     if (t === 'usage') loadUsage();
+    if (t === 'settings') loadSettings();
   });
 });
 
@@ -548,6 +560,178 @@ function fmtTok(n) {
   if (x >= 1e3) return (x / 1e3).toFixed(1) + 'K';
   return String(x);
 }
+
+// ===== 设置页（2026-11-28 加，府主：「专门加一个设置页」）=====
+//
+// 设计：
+//   · 每一项都由 SETTINGS 这个数组驱动（加一项只改数组，不改渲染逻辑）
+//   · 保存走 POST /api/config/set（后端有白名单 + 类型校验）
+//   · 「要不要重启」由后端返回，这里照实提示 —— 不让用户以为改了就生效
+const SETTINGS = [
+  { group: '面板', path: 'panel.autoStart', kind: 'bool',
+    label: '跟着 DSH 自启',
+    help: '关掉之后，DSH 启动时不会自动拉起面板（要手动跑 python python/orch_panel.py）' },
+  { group: '默认行为', path: 'defaults.contextMode', kind: 'enum',
+    options: [['continue', '连贯（记全部历史）—— 写代码/迭代用'],
+              ['fresh', '每轮新开（省 token）—— 办事用']],
+    label: '对话模式', help: 'fresh 会忘掉上一轮读过的内容，写代码任务别用；轮数上限也会跟着变小（8 轮）' },
+  { group: '默认行为', path: 'defaults.reviewSelf', kind: 'bool',
+    label: '自我迭代（默认关）',
+    help: '开 = 不叫评审员，只把测试输出交给写代码的模型自己判断。测试输出要写得很清楚才有意义' },
+  { group: '工具开关', path: 'tools.enabled', kind: 'tools', restart: true,
+    label: '注册哪些工具',
+    help: '默认只开 3 个（deliver / agent / vision）。开关改了要重启 DSH 才生效' },
+  { group: '超时（秒）', path: 'timeouts.gate', kind: 'int', label: '评审 gate' },
+  { group: '超时（秒）', path: 'timeouts.gate_cheap', kind: 'int', label: '便宜评审' },
+  { group: '超时（秒）', path: 'timeouts.probe', kind: 'int', label: '探测模型' },
+  { group: '超时（秒）', path: 'timeouts.dispatch', kind: 'int', label: '单次派活' },
+  { group: '超时（秒）', path: 'timeouts.panel_api', kind: 'int', label: '面板 API' },
+  { group: '路径', path: 'paths.python', kind: 'str', restart: true,
+    label: 'Python 解释器',
+    help: '插件调所有 py 脚本都用它。改了要重启 DSH' },
+  { group: '路径', path: 'paths.orchestrator', kind: 'str-or-null', restart: true,
+    label: 'orchestrator 目录', help: '留空 = 用插件自带的 python/ 目录。填了就指向别处（老配置可能指向旧目录）' },
+  { group: '路径', path: 'paths.gatekeeper_prompt', kind: 'str', restart: true,
+    label: '评审员提示词文件' },
+];
+
+const ALL_TOOLS = ['dispatch','review','agent','many','models','gate',
+                   'deliver','check','pipeline','route','vision'];
+
+async function loadSettings() {
+  const box = document.getElementById('settings-body');
+  if (!box) return;
+  let cfg = {};
+  try {
+    const r = await fetch('/api/config');
+    const j = await r.json();
+    cfg = (j && j.config) || {};
+  } catch (e) {
+    box.innerHTML = '<div class="err">读配置失败：' + esc(e.message) + '</div>';
+    return;
+  }
+
+  const get = (path) => {
+    let cur = cfg;
+    for (const p of path.split('.')) {
+      if (cur == null) return undefined;
+      cur = cur[p];
+    }
+    return cur;
+  };
+
+  // 按 group 分组
+  const groups = {};
+  for (const s of SETTINGS) {
+    (groups[s.group] = groups[s.group] || []).push(s);
+  }
+
+  let html = '';
+  for (const [gname, items] of Object.entries(groups)) {
+    html += `<div class="card" style="padding:14px 18px;margin-bottom:12px">
+      <div style="font-size:12px;color:#c4b5fd;margin-bottom:10px">${esc(gname)}</div>`;
+    for (const s of items) {
+      const v = get(s.path);
+      html += `<div style="display:flex;align-items:center;gap:10px;
+                        flex-wrap:wrap;margin-bottom:10px">
+        <span style="min-width:150px;font-size:12px;color:#b6bdcb">${esc(s.label)}</span>`;
+      if (s.kind === 'bool') {
+        html += `<select data-cfg="${esc(s.path)}" data-kind="bool"
+                  style="background:#12151c;border:1px solid #2a2f3a;
+                         border-radius:6px;padding:5px 10px;color:#e6e9ef;font:12px system-ui">
+            <option value="true"${v === true ? ' selected' : ''}>开</option>
+            <option value="false"${v === false || v == null ? ' selected' : ''}>关</option>
+          </select>`;
+      } else if (s.kind === 'enum') {
+        html += `<select data-cfg="${esc(s.path)}" data-kind="enum"
+                  style="background:#12151c;border:1px solid #2a2f3a;
+                         border-radius:6px;padding:5px 10px;color:#e6e9ef;
+                         font:12px system-ui;min-width:280px">`;
+        for (const [val, text] of s.options) {
+          html += `<option value="${esc(val)}"${v === val ? ' selected' : ''}>${esc(text)}</option>`;
+        }
+        html += `</select>`;
+      } else if (s.kind === 'tools') {
+        const on = Array.isArray(v) ? v : ['deliver','agent','vision'];
+        html += `<div style="display:flex;flex-wrap:wrap;gap:10px">`;
+        for (const t of ALL_TOOLS) {
+          html += `<label style="font-size:12px;color:#8b93a5;display:flex;
+                    align-items:center;gap:4px">
+            <input type="checkbox" data-tool="${esc(t)}"${on.includes(t) ? ' checked' : ''}>${esc(t)}
+          </label>`;
+        }
+        html += `</div>`;
+      } else if (s.kind === 'int') {
+        html += `<input data-cfg="${esc(s.path)}" data-kind="int"
+                  value="${v == null ? '' : esc(String(v))}" type="number"
+                  style="width:110px;background:#12151c;border:1px solid #2a2f3a;
+                         border-radius:6px;padding:5px 10px;color:#e6e9ef;font:12px monospace">`;
+      } else {
+        html += `<input data-cfg="${esc(s.path)}" data-kind="${esc(s.kind)}"
+                  value="${v == null ? '' : esc(String(v))}"
+                  placeholder="${s.kind === 'str-or-null' ? '（留空 = 用插件自带的）' : ''}"
+                  style="min-width:280px;background:#12151c;border:1px solid #2a2f3a;
+                         border-radius:6px;padding:5px 10px;color:#e6e9ef;font:12px monospace">`;
+      }
+      html += `<button class="btn small" data-cfg-save="${esc(s.path)}">保存</button>`;
+      if (s.restart) html += `<span style="font-size:11px;color:#f59e0b">要重启 DSH</span>`;
+      html += `<span data-cfg-msg="${esc(s.path)}" style="font-size:11px;color:#5a6273"></span>`;
+      if (s.help) {
+        html += `<div style="flex-basis:100%;font-size:11px;color:#5a6273;
+                  line-height:1.6;margin-left:160px">${esc(s.help)}</div>`;
+      }
+      html += `</div>`;
+    }
+    html += `</div>`;
+  }
+  box.innerHTML = html;
+
+  // 保存
+  box.querySelectorAll('[data-cfg-save]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const path = btn.getAttribute('data-cfg-save');
+      const msg = box.querySelector(`[data-cfg-msg="${path}"]`);
+      const el = box.querySelector(`[data-cfg="${path}"]`);
+      const def = SETTINGS.find(s => s.path === path);
+      let value;
+      try {
+        if (def.kind === 'tools') {
+          value = Array.from(box.querySelectorAll('[data-tool]'))
+            .filter(c => c.checked).map(c => c.getAttribute('data-tool'));
+        } else if (def.kind === 'bool') {
+          value = el.value === 'true';
+        } else if (def.kind === 'int') {
+          value = parseInt(el.value, 10);
+        } else if (def.kind === 'str-or-null') {
+          value = el.value.trim() === '' ? null : el.value.trim();
+        } else {
+          value = el.value;
+        }
+      } catch (e) {
+        if (msg) msg.textContent = '取值失败：' + e.message;
+        return;
+      }
+      btn.disabled = true;
+      try {
+        const r = await fetch('/api/config/set', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({path: path, value: value}),
+        });
+        const d = await r.json();
+        if (msg) {
+          msg.textContent = d.msg || (d.ok ? '已保存' : '失败');
+          msg.style.color = d.ok ? '#4ade80' : '#f87171';
+        }
+      } catch (e) {
+        if (msg) { msg.textContent = '请求失败：' + e.message; msg.style.color = '#f87171'; }
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+}
+
 
 async function loadUsage() {
   try {
