@@ -1274,11 +1274,11 @@ default 里写死了模型名
 
 ```
 lib/
-  index.js          250 行   只做注册调度（原 1545 行）
+  index.js          ~337 行   只做注册调度（原 1545 行）
   config.js         ~140 行  配置 / 路径解析 / 环境检查
   process.js        ~170 行  子进程执行 + 退出码收尾
   validate.js       ~100 行  参数校验（数值范围 / 文件存在 / argparse 劫持）
-  model.js          ~239 行  调 llm_chat.py / 拆 provider:model
+  model.js          ~345 行  调 llm_chat.py / 拆 provider:model
   tools/
     deliver.js      ~180 行  orch_deliver
     models.js       ~130 行  orch_models
