@@ -257,6 +257,68 @@ def set_progress(tid, **kw):
     return _write(d)
 
 
+# ============================================================
+# 状态机（2026-11-29 加，SOL 评估后定的）
+# ============================================================
+#
+# ★ 为什么「执行状态」和「验收结论」必须分开（SOL 强调过）：
+#
+#     「还没完成」     ≠ unverified
+#     「验收做完了但不可信」= unverified
+#     「验收做完了，产物确实不合格」= verified_fail
+#     「验收做完了，产物合格」    = verified_pass
+#
+#   把前两者混在一起，异步模式下会**扩大误导**：
+#   用户看到 unverified 会以为是「验收器坏了」，而实际是「根本没跑完」。
+#
+# 状态机（SOL 给的）：
+#   执行状态 state：
+#     queued → running → sealing → verifying → completed
+#     异常：cancelling → cancelled / failed / abandoned
+#   验收结论 conclusion：
+#     未到终态 = None
+#     终态 = verified_pass / verified_fail / unverified
+#
+VALID_STATES = ('queued', 'running', 'sealing', 'verifying', 'completed',
+                'cancelling', 'cancelled', 'failed', 'abandoned')
+TERMINAL_STATES = ('completed', 'cancelled', 'failed', 'abandoned')
+
+
+def set_state(tid, state, conclusion=None, note_text=None):
+    """推进任务状态机。返回 (ok, msg)。
+
+    ★ 条件更新规则（SOL 要求「完成与取消用条件更新裁定先后」）：
+      已经是终态的任务**不能被改回非终态** ——
+      否则会出现「先报取消成功、随后又报通过」这种自相矛盾。
+    """
+    if state not in VALID_STATES:
+        return False, '不认识的状态: %s' % state
+    if conclusion is not None and conclusion not in (
+            'verified_pass', 'verified_fail', 'unverified'):
+        return False, '不认识的结论: %s' % conclusion
+    with _file_lock():
+        d = _read()
+        t = (d.get('tasks') or {}).get(str(tid))
+        if not isinstance(t, dict):
+            return False, '任务不在跑（可能已经结束）: %s' % tid
+        cur = t.get('state') or t.get('status') or ''
+        if cur in TERMINAL_STATES:
+            # ★ 不静默：这是真冲突，要让人看见
+            return False, ('任务已经是终态（%s），不能再改成 %s'
+                           % (cur, state))
+        t['state'] = state
+        if conclusion is not None:
+            t['conclusion'] = conclusion
+        t['state_at'] = _now()
+        if note_text:
+            t.setdefault('notes', []).append(
+                {'at': _now(), 'text': note_text})
+        ok = _write(d)
+    if not ok:
+        return False, '_write 失败'
+    return True, '%s → %s' % (cur, state)
+
+
 def finish(tid, status, tokens_in=None, tokens_out=None, note_text=''):
     """结束一个任务。status: pass / fail / unverified / error"""
     d = _read()

@@ -663,9 +663,18 @@ def main():
             # 状态面板：拒绝也要收尾，不然留下僵尸任务
             if _ost and _tid:
                 try:
+                    # ★ 2026-11-29：这条路径也要推进状态机
+                    #   （原来只 finish，state 停在 running ——
+                    #     实测任务 987c535b11ab 就是这样：
+                    #     status=unverified 但 state=running）
+                    _ost.set_state(_tid, 'completed', conclusion='unverified',
+                                   note_text='验收器隔离拒绝')
                     _ost.finish(_tid, 'unverified', note_text='验收器隔离拒绝')
-                except Exception:
-                    pass
+                except Exception as _e_iso:
+                    # ★ 不静默
+                    sys.stderr.write(
+                        '[orch_deliver] 提示：隔离拒绝时状态收尾失败（%s）\n'
+                        % str(_e_iso)[:100])
             return 2
         else:
             if not a.json:
@@ -734,6 +743,9 @@ def main():
         try:
             _ost.set_progress(_tid, round=1, verify='pending')
             _ost.note(_tid, '第 1 轮：%s' % a.model)
+            # ★ 2026-11-29：agent 跑完了，进「验收中」状态
+            _ost.set_state(_tid, 'verifying',
+                           note_text='agent 跑完，开始验收')
         except Exception:
             pass
 
@@ -981,12 +993,34 @@ def main():
         try:
             _map = {'verified_pass': 'pass', 'verified_fail': 'fail',
                     'unverified': 'unverified'}
+            # ★ 2026-11-29：进终态（SOL 要求 state 和 conclusion 分开）
+            #
+            # ★ 检查返回值 —— 原来这里（和 finish 一起）裹在 `except: pass` 里，
+            #   于是 set_state 失败（比如任务不在 tasks 里）**一点痕迹都没有**。
+            #   实测就是靠这个漏洞：state 停在 running 但 status 变成了 pass。
+            _ok, _msg = _ost.set_state(
+                _tid, 'completed',
+                conclusion=(final_status
+                            if final_status in ('verified_pass',
+                                                'verified_fail',
+                                                'unverified')
+                            else 'unverified'),
+                note_text='最终结论：%s' % final_status)
+            if not _ok:
+                # 不是致命错误（交付本身成功了），但必须让人看见
+                sys.stderr.write(
+                    '[orch_deliver] 提示：状态机没推进到 completed（%s）。'
+                    '交付结果不受影响。\n' % _msg)
             _ost.finish(_tid, _map.get(final_status, 'error'),
                         tokens_in=tin, tokens_out=tout,
                         note_text='%s（%s）' % (final_status,
                                                 '升级过' if escalated else '一轮'))
-        except Exception:
-            pass
+        except Exception as _e_st:
+            # ★ 不静默：状态面板失败不影响交付，但要打出来
+            sys.stderr.write(
+                '[orch_deliver] 提示：状态面板收尾失败（%s: %s）。'
+                '交付结果不受影响。\n'
+                % (type(_e_st).__name__, str(_e_st)[:120]))
 
     if a.out:
         io.open(a.out, 'w', encoding='utf-8').write(
