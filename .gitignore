@@ -46,3 +46,7 @@ tests/.pytest_cache/
 .orch_agent_state.json
 .orch_agent_state.json.*
 .readme-check-home/
+
+# review_loop 的事件流文件（实验/运行时产物，不该进仓库）
+_p_*.json
+_*.events.json
