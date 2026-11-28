@@ -308,9 +308,33 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 from urllib.parse import urlparse
                 u = urlparse(origin)
+                scheme = (u.scheme or '').lower()
                 host = (u.hostname or '').lower()
-                if host in ('127.0.0.1', 'localhost', '::1'):
-                    # 端口不限（DSH GUI 端口每次重启都变）
+
+                # ★ 2026-11-28 修（从府主的 DevTools Console 截图看到的决定性证据）：
+                #
+                #   报错原文：
+                #     Access to fetch at 'http://127.0.0.1:8765/ping'
+                #     from origin **'dsh-app://app'**
+                #     has been blocked by CORS policy:
+                #     No 'Access-Control-Allow-Origin' header is present
+                #
+                #   ★ **DSH 桌面版的 origin 是 `dsh-app://app`**（Electron 自定义协议），
+                #     不是 http://127.0.0.1:xxx！
+                #
+                #   我原来的判断是 `host in ('127.0.0.1','localhost','::1')` ——
+                #   `dsh-app://app` 的 hostname 是 `app`，**全都不匹配**
+                #   → 返回空 → 没有 CORS 头 → 浏览器拒绝
+                #   → 服务器其实返回了 200（Network 里是 `200 (OK)`），
+                #     但 JS 拿不到 → `net::ERR_FAILED`
+                #
+                #   而 Web 版（浏览器打开 http://127.0.0.1:端口）的 origin 是 http，
+                #   所以两种都要允许。
+                if scheme == 'dsh-app':
+                    # DSH 桌面版本体 —— 它就是宿主，允许它没有任何额外风险
+                    allowed = origin
+                elif host in ('127.0.0.1', 'localhost', '::1'):
+                    # Web 版 / 本地浏览器（端口不限，DSH GUI 端口每次重启都变）
                     allowed = origin
             except Exception:
                 allowed = ''
