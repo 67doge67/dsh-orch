@@ -27,6 +27,13 @@ orch_deliver(task, verify)
 
 ## 3 分钟跑通
 
+**先确认这三样（缺一样都会卡在第 ④ 步）：**
+
+- [ ] **Node ≥ 20，Python ≥ 3.11**（`node -v` / `python --version`）
+- [ ] **一个能用的 LLM endpoint**（自带适配器要 `DSH_LLM_BASE`，或你自己的 `llm_chat.py`）
+- [ ] **一个能写的目录**用来放验收脚本（**必须在 workdir 外面**）
+
+
 ```bash
 # ① 装（就一个硬依赖）
 pip install pyyaml
@@ -139,6 +146,24 @@ python orch_live.py        # 四层检查：装没装对 / 代码能不能跑 / 
 
 （这一条是外部评审点出来的，原话：
  「整套价值压在『用户自己写的验收脚本』上。验收器写成 exit 0，它照样报 verified_pass。」）
+
+### `maxAttempts` 到底是干什么的（一个容易误会的点）
+
+`orch_deliver` 的 `maxAttempts` **不是**「换 N 个模型重试」。
+
+```
+maxAttempts = 1  →  只跑一次，失败就失败
+maxAttempts = 2  →  默认。第一次失败后，**如果配了 fallbackModel**，换它再跑一次
+maxAttempts = 5  →  最多 5 轮
+                    · 配了 fallbackModel → 第 2 轮起都用 fallback 那个模型
+                    · **没配 fallbackModel** → **同一个模型重跑 4 次**
+                      （这通常没用 —— 同一个模型同一个提示词，大概率还是错）
+```
+
+**所以：**
+- 想「换模型再试」→ 必须配 `fallbackModel`，否则 `maxAttempts > 2` 只是重复劳动
+- 想「让模型改同一个文件」→ 用 `orch_review`（它有 `--rounds`，而且会**传上一版代码 + 反馈**）
+- 超时也会跟着放大：`maxSeconds × maxAttempts + 300s × maxAttempts`
 
 ### `orch_review` 的两种迭代模式（`--self`，默认关闭）
 
@@ -1436,3 +1461,14 @@ MIT
 >
 > 它踩过的坑写在 `docs/lessons.md` 里（自己改坏、检查器有盲区、
 > 写了没验证的事）。想看它怎么想的，从那里开始。
+
+---
+
+## 踩过的坑（[docs/lessons.md](docs/lessons.md)）
+
+**这个仓库最有价值的内容可能不是代码，是那份「我错在哪里」的记录。**
+
+里面有：验收脚本放 workdir 里会被改掉、`--dump-config` 看不到 `apply()` 的错误、
+ESM 里不能用 `require`（一天内咬了三次）、自检自指的四种花样……
+
+**[→ 打开 docs/lessons.md](docs/lessons.md)**
