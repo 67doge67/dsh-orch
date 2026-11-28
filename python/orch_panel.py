@@ -278,6 +278,61 @@ class Handler(BaseHTTPRequestHandler):
         self._cors()
         self.end_headers()
 
+    def _cors_headers(self):
+        """给响应加 CORS 头 —— **只允许本机来源**。
+
+        ★ 2026-11-28 修（这个 bug 从第一天就存在，今天才找到：
+          「面板没起来」的真正原因不是服务没跑，也不是 client.js 旧了，是 **CORS**）
+
+        现象链：
+          DSH GUI 在 http://127.0.0.1:57827
+          面板在   http://127.0.0.1:8765
+          → **端口不同 = 跨域**
+          → 面板的响应里没有 Access-Control-Allow-Origin
+          → 浏览器拒绝把响应交给 JS（fetch 直接 reject）
+          → client.js 的 catch 分支 → discoverPanelUrl() 返回 null
+          → 抽屉永远显示「编排面板服务好像没起来（试过 8765…8800）」
+          → 而面板其实一直在跑（Python 侧 /ping 返回 200）
+
+        ★ 为什么不能写 `*`：
+          `/api/` 下面的东西要 X-Orch-Token。如果允许任意来源，
+          恶意网页（用户访问的任何站点）就能读到你面板里的配置和用量。
+          **只回「127.0.0.1 / localhost / ::1 的任意端口」** ——
+          那正好是 DSH GUI 所在的位置（端口每次重启都变，所以不能写死）。
+
+        返回一个 (name, value) 列表。
+        """
+        origin = self.headers.get('Origin') or ''
+        allowed = ''
+        if origin:
+            try:
+                from urllib.parse import urlparse
+                u = urlparse(origin)
+                host = (u.hostname or '').lower()
+                if host in ('127.0.0.1', 'localhost', '::1'):
+                    # 端口不限（DSH GUI 端口每次重启都变）
+                    allowed = origin
+            except Exception:
+                allowed = ''
+        if not allowed:
+            return []
+        return [
+            ('Access-Control-Allow-Origin', allowed),
+            ('Vary', 'Origin'),
+            ('Access-Control-Allow-Methods', 'GET, POST, OPTIONS'),
+            ('Access-Control-Allow-Headers',
+             'Content-Type, X-Orch-Token'),
+            ('Access-Control-Max-Age', '600'),
+        ]
+
+    def do_OPTIONS(self):
+        """CORS 预检（浏览器在发带自定义头的 POST 之前会先问一声）。"""
+        self.send_response(204)
+        for k, v in self._cors_headers():
+            self.send_header(k, v)
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+
     def _json(self, obj, code=200):
         body = json.dumps(obj, ensure_ascii=False).encode('utf-8')
         self.send_response(code)
@@ -285,6 +340,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Cache-Control', 'no-store')
         self.send_header('Content-Length', str(len(body)))
+        for _k, _v in self._cors_headers():
+            self.send_header(_k, _v)
         self.end_headers()
         self.wfile.write(body)
 
@@ -497,6 +554,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Type', 'application/json; charset=utf-8')
             self.send_header('Content-Length', str(len(_body)))
             self.send_header('Cache-Control', 'no-store')
+            # ★ CORS：/ping 是客户端用来「发现面板在哪」的，
+            #   它必须能被 DSH GUI（不同端口）读到，否则客户端永远拿不到。
+            for _k, _v in self._cors_headers():
+                self.send_header(_k, _v)
             self.end_headers()
             self.wfile.write(_body)
             return
