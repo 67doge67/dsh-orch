@@ -1055,8 +1055,11 @@ def check_key_file_content():
     SPECS = [
         ('lib/index.js', 'registerAllTools',
          'index.js 里应该有 registerAllTools 函数'),
-        ('lib/index.js', "name: 'orch_",
-         'index.js 里应该有工具的 name 声明'),
+        # 2026-11-28 改：工具全拆到 lib/tools/*.js 之后，index.js 里不该再有
+        # name: 'orch_xxx' 了 —— 这正是评估要的「拆完后 index.js 不数工具」。
+        # 所以这条改成「index.js 里应该有 registerAllTools」，工具名由别的检查管。
+        ('lib/index.js', 'registerAllTools',
+         'index.js 里应该有 registerAllTools（工具本体在 lib/tools/）'),
         ('package.json', '"dsh-orch"',
          'package.json 的 name 应该是 dsh-orch'),
         ('package.json', '"version"',
