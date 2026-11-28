@@ -314,7 +314,7 @@ def cleanup_abandoned(max_age_seconds=0, true_grace=60):
     return n_abandoned, ok
 
 
-def begin(kind, model, task, workdir='', provider=''):
+def begin(kind, model, task, workdir='', provider='', mode='sync'):
     """开始一个任务。返回 task_id。
 
     ★ 2026-11-29：整段包进 _file_lock —— 原来是「_read() → 改 → _write()」三步，
@@ -330,6 +330,9 @@ def begin(kind, model, task, workdir='', provider=''):
             'provider': provider or _guess_provider(model),
             'task': (task or '')[:120],
             'workdir': workdir,
+            # ★ 2026-11-29：记下这次是 sync 还是 async
+            #   面板靠它区分（异步任务不该混在「正在跑」里）
+            'mode': mode,
             'status': 'running',
             # ★ SOL 要求的状态机字段（2026-11-29 加）
             #   state 是「执行状态」，conclusion 是「验收结论」，两者分开：

@@ -1494,6 +1494,91 @@ python python/orch_panel.py --port 9000
 
 ---
 
+## 异步（async）派活：默认关闭，逐任务可选
+
+**默认同步**（派出去就等它回来，`verified_pass/fail/unverified`）。
+**想要「派完就返回、任务在后台跑」，用 `--mode async`。**
+
+### 为什么默认关闭
+
+**因为异步会打破这个插件的中心原则**（上面那一节说的）：
+
+> **派出去的活和这次对话共同存亡 —— 主对话要盯着它走完。**
+
+**异步 = 主对话不等了。** 这不是错，但它意味着：
+- 你要自己记住「我派了什么、job_id 是多少」
+- 那个任务的结论**不会自动回到对话**（DSH 没有「完成即唤醒」的 API）
+
+**所以开关默认关着。想用长任务时再打开。**
+
+### 怎么开
+
+```bash
+# 方式一：面板「设置」页 →「默认行为」→「允许异步派活」→ 开
+# 方式二：改 orch-config.json
+{
+  "defaults": { "allowAsync": true }
+}
+```
+
+### 怎么用
+
+```bash
+python orch_deliver.py --task "..." --workdir D:/work --model deepseek:deepseek-chat \
+    --verify '[python, D:/checks/v.py]' --mode async
+```
+
+**它立刻返回：**
+```
+async 模式：已派出，不阻塞
+  job_id : dd2e251fe26d
+  子进程 : pid=25820
+  日志   : ~/.dsh/orch-async-logs/dd2e251fe26d.log
+
+  ★ 它不会自动回到这个对话（DSH 没有「完成即唤醒」的 API）。
+    稍后自己看面板，或让调度定期检查。
+```
+
+**然后它真的在后台跑**（三层阻塞照旧，只是「等」的人换成了子进程）。
+
+### 怎么取结果
+
+| 方式 | 怎么做 |
+|---|---|
+| **面板** | 「状态」页，卡片上有个蓝色 `async` 徽章；`state` 从 `running` → `verifying` → `completed` |
+| **状态文件** | `~/.dsh/orch-status.json` 里按 job_id 找，看 `conclusion` |
+| **日志** | `~/.dsh/orch-async-logs/<job_id>.log`（子进程的完整 stdout） |
+
+**`conclusion` 的三种值（语义和同步完全一致）：**
+
+| conclusion | 意思 |
+|---|---|
+| `verified_pass` | 验收通过 |
+| `verified_fail` | 跑完了，但验收确实不通过 |
+| `unverified` | **没完成有效验收**（取消/超时/崩溃/验收器坏了） |
+
+### 它不会做什么（说清楚，别误会）
+
+**❌ 不会「任务完成时自动提醒你」** ——
+DSH 没有「完成即唤醒会话」的 API。能做的只有「定时轮询检查」
+（见 [docs/scheduling-evidence.md](docs/scheduling-evidence.md) 里的实测）。
+
+**✅ 但你可以自己挂一个调度**：
+```
+# 每 2 分钟查一次有没有新的异步任务完成
+schedule_create  target=this_session  每 2 分钟
+  prompt="读 ~/.dsh/orch-status.json，有没有 conclusion 非空但你还没看过的 async 任务"
+```
+
+**❌ 不会因为主对话结束了就必然中止** ——
+它是 detached 子进程，主对话退出后它继续跑（**这正是异步的本意**）。
+但它有**三层孤儿保护**：DSH 死 / deliver 死 / 点停止，agent 都会在几秒内自己停。
+
+**⚠ 消息可能晚到、可能丢**
+实测过：调度消息排队 4.8 分钟才到（因为会话一直忙）。
+而且「只保留最新一条 missed occurrence」。
+**所以：结论要存在 status 里，别指望消息本身。**
+
 ## 调度投递（异步功能的技术依据）
 
 **如果你想知道「异步 / 完成通知」这条路在 DSH 上到底通不通，

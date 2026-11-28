@@ -416,7 +416,13 @@ function card(t, isRunning){
   const st = t.status || (isRunning?'running':'?');
   const cls = isRunning?'running':st;
   const badge = `<span class="tag ${STATUS_CLASS[st]||''}">${STATUS_TEXT[st]||st}</span>`;
-  const kind = `<span class="tag kind">${esc(t.kind||'')}</span>`;
+  const kind = `<span class="tag kind">${esc(t.kind||'')}</span>`
+    // ★ 2026-11-29：显示本次是 sync 还是 async
+    //   （async 的任务派完就返回了，主对话不等它 —— 必须让人一眼看出来）
+    + (t.mode === 'async'
+        ? '<span class="tag" style="background:rgba(96,165,250,.15);'
+          + 'color:#60a5fa">async</span>'
+        : '');
   const prog = t.progress||{};
   const tok = t.tokens||{};
   let meta = [];

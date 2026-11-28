@@ -607,7 +607,8 @@ def run_async_mode(a):
     # ---- ② 父进程先登记 ----
     workdir = os.path.normpath(os.path.abspath(a.workdir))
     os.makedirs(workdir, exist_ok=True)
-    tid = _ost.begin('deliver', a.model, a.task or '', workdir)
+    tid = _ost.begin('deliver', a.model, a.task or '', workdir,
+                     mode='async')
     _ost.set_state(tid, 'queued', note_text='async 已登记，等子进程接管')
 
     # ---- ③ 拼子进程参数 ----
