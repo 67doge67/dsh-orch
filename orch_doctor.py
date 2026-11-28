@@ -1323,6 +1323,48 @@ CI_SKIP = {
 
 
 def main():
+
+    # ===========================================================================
+    # 递归检测（2026-11-28 加，sol 第 5 条）
+    #
+    # 为什么加：**真的发生过一次事故** ——
+    #   tests/readme_check.py 想「数体检有几项」，于是去跑 orch_doctor.py --json；
+    #   而体检里又调 readme_check.py → 两个脚本互相调用，
+    #   **体检从 5 秒变成 305 秒**，而且当时没人知道为什么。
+    #
+    # 现在：用环境变量做哨兵。第一次进来时设 ORCH_DOCTOR_DEPTH=1；
+    #       如果进来时发现它已经 >= 1，说明**体检套体检** → 立即退出并报调用链。
+    #
+    # 为什么用环境变量而不是进程内变量：递归发生在**子进程**里，
+    # 当前进程的变量看不到。
+    # ===========================================================================
+    #
+    # ★ 例外：`--list` 不执行任何检查，**不会递归**，所以豁免。
+    #   （2026-11-28 踩过：readme_check 在体检内部调 `--list` 数项数，
+    #    结果被递归检测拦了，导致「体检目录读得到」这项失败。)
+    _is_list_only = ('--list' in sys.argv)
+    _depth = 0 if _is_list_only else int(
+        os.environ.get('ORCH_DOCTOR_DEPTH') or '0')
+    if _depth >= 1:
+        sys.stderr.write(
+            '\n[orch_doctor] 检测到递归调用（体检里又跑体检）\n'
+            '  调用链：orch_doctor.py  ->  （某项检查）  ->  orch_doctor.py\n'
+            '  深度：%d\n'
+            '\n'
+            '  为什么要拦：2026-11-28 真发生过 —— readme_check 为了数项数去跑体检，\n'
+            '  体检里又调 readme_check，5 秒变 305 秒，而且看不出原因。\n'
+            '\n'
+            '  正确做法：要数「体检有几项」用 `--list`（只读注册表，不执行检查），\n'
+            '  不要跑 `orch_doctor.py` 本身。\n'
+            % _depth)
+        try:
+            sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+        except Exception:
+            pass
+        return 2
+    if not _is_list_only:
+        os.environ['ORCH_DOCTOR_DEPTH'] = str(_depth + 1)
+
     # 在跑任何检查之前，记下「配置在不在」（因为后面的检查会自动创建它）
     global _STARTUP_HAS_CONFIG
     try:
