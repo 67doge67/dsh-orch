@@ -323,6 +323,18 @@ def run_attempt(model, task, workdir, max_seconds, allow, extra_argv=None,
     #   status_id 为 None 时**不加这个参数** —— 老行为完全不变。
     if status_id:
         argv += ['--status-id', str(status_id)]
+
+    # ★ 2026-11-29（府主实测：「我把对话停了，那边还在继续跑」）：
+    #
+    #   **三层孤儿**：
+    #     DSH（Node）→ orch_deliver（Python）→ orch_agent（Python）
+    #   原来只修了第二层（deliver 死了 agent 停）。
+    #   但实测发现：DSH 停了，orch_deliver **不跟着停**（它是独立进程），
+    #   于是 agent 的父（deliver）还活着 → agent 也继续跑。
+    #
+    #   orch_deliver 自己没法检测父进程（它阻塞在 subprocess.run 里）。
+    #   但它**知道**自己的父 PID —— 把它传给 agent，让 agent 一起看着。
+    argv += ['--parent-pid', str(os.getppid())]
     if min_seconds:
         argv += ['--min-seconds', str(min_seconds)]
     if extra_argv:

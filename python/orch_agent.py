@@ -993,6 +993,9 @@ def main():
         _cfg_mode = _oc.context_mode()
     except Exception:
         pass
+    ap.add_argument('--parent-pid', type=int, default=None,
+                    help='祖父进程 PID（orch_deliver 的父，通常是 DSH）。'
+                         '给了就每轮检查它 —— DSH 被关掉时 agent 会自己停。')
     ap.add_argument('--status-id', default=None,
                     help='任务 id（由 orch_deliver 传入）。'
                          '给了就能被面板「停止」—— 每轮开头检查一次取消标记。'
@@ -1145,10 +1148,19 @@ def main():
         #   实测：父进程崩了，Windows 不会杀子进程 → agent 变孤儿继续烧钱。
         #   这比「让父进程 kill 子进程」可靠：父进程被 SIGKILL 也有效。
         if rd == rounds + 1 or rd % 3 == 1:
+            # 查两个：自己的父（orch_deliver）+ 祖父（DSH）
+            #   DSH 被关掉时，orch_deliver 不一定跟着死（独立进程），
+            #   所以光查父进程不够 —— 实测就是这个漏的。
+            _gone = None
             if _ORIG_PPID and not parent_alive(_ORIG_PPID):
+                _gone = ('父进程（orch_deliver）', _ORIG_PPID)
+            elif (getattr(a, 'parent_pid', None)
+                  and not parent_alive(a.parent_pid)):
+                _gone = ('祖父进程（DSH）', a.parent_pid)
+            if _gone:
                 stop_reason = 'parent_gone'
-                print('  ⚠ 父进程（%d）已经不在了，自己停在第 %d 轮'
-                      % (_ORIG_PPID, rd - 1))
+                print('  ⚠ %s（%d）已经不在了，自己停在第 %d 轮'
+                      % (_gone[0], _gone[1], rd - 1))
                 break
 
         if time.time() - t0 > a.max_seconds:
