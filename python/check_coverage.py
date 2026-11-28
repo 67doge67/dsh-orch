@@ -14,7 +14,7 @@
   → 报出具体行号，供人判断哪些是漏测的关键行为
 """
 import sys, io, os, re, json, subprocess
-from orch_env import build_env
+from orch_env import build_env, resolve_module_file
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 from orch_env import PY
@@ -78,16 +78,9 @@ def check_coverage(impl_module, test_module, cwd, min_ratio=0.95):
     那是代码冗余，不是测试漏测。
     """
     # impl_module 可能是 add / project.utils / project/utils
-    _iname = impl_module if impl_module.endswith('.py') else impl_module + '.py'
-    _irel = _iname.replace('.', os.sep) if os.sep not in _iname else _iname
-    impl_path = os.path.join(cwd, _irel)
-    if not os.path.exists(impl_path):
-        _ialt = _iname.replace('.py', '').replace('.', os.sep) + '.py'
-        _ip2 = os.path.join(cwd, _ialt)
-        if os.path.exists(_ip2):
-            impl_path = _ip2
-        else:
-            return False, '被测文件不存在: %s（也试过 %s）' % (impl_path, _ip2)
+    impl_path, _tried = resolve_module_file(impl_module, cwd)
+    if impl_path is None:
+            return False, '被测文件不存在: %s' % ' / '.join(_tried)
 
     runner_path = os.path.join(cwd, '_cov_runner.py')
     io.open(runner_path, 'w', encoding='utf-8').write(RUNNER)

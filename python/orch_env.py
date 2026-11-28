@@ -259,3 +259,48 @@ try:
     from usage_track import UsageTracker
 except Exception:                    # usage_track 不在 → 不记用量，但流程照跑
     UsageTracker = None
+
+
+def resolve_module_file(module, cwd, ext='.py'):
+    """把「模块名」或「相对路径」解析成 cwd 下的真实文件路径。
+
+    2026-11-28 从 4 个文件里抽出来（check_branch / check_impl /
+    check_coverage / judge_discrimination）。原来这四段几乎一字不差，
+    而且**都带着同一个 bug**：
+
+        name = module if module.endswith('.py') else module + '.py'
+        rel = name.replace('.', os.sep) if os.sep not in name else name
+                                              ↑ 这个 .replace 把 .py 的点也换了
+        → 'add.py' 变成 'add\\py'（路径不存在）
+
+    文件存在时，后面的兜底分支会把结果纠正回来，所以平时看不出来；
+    只在「模块名写错 / 文件不存在」时报错会显示 "WD\\add\\py"，
+    让人以为路径算错了，其实是模块名写错了。
+
+    @param module 'add' / 'add.py' / 'project.utils' / 'project/utils' / 'pkg/sub/mod.py'
+    @param cwd    根目录
+    @param ext    后缀，默认 '.py'
+    @return (path, tried)  path 是找到的绝对/相对路径；找不到时 path=None，
+            tried 是试过的候选路径列表（给错误信息用）
+    """
+    name = module if module.endswith(ext) else module + ext
+
+    if os.sep in name or '/' in name:
+        # 已经是路径了，别动它
+        rel = name
+    else:
+        # 模块名：先把后缀剥掉再换点号（★ 这是修 bug 的关键）
+        rel = name[:-len(ext)].replace('.', os.sep) + ext
+
+    p1 = os.path.join(cwd, rel)
+    if os.path.exists(p1):
+        return p1, [p1]
+
+    # 兜底：有些写法是 project.utils 指 project/utils/utils.py 这种
+    alt = name.replace(ext, '').replace('.', os.sep) + ext
+    p2 = os.path.join(cwd, alt)
+    tried = [p1, p2] if p2 != p1 else [p1]
+    if os.path.exists(p2):
+        return p2, tried
+
+    return None, tried

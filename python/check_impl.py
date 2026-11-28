@@ -12,7 +12,7 @@
 失败 → 报 IMPL_UNUSABLE，明确区分于测试失败
 """
 import sys, io, os, ast, subprocess
-from orch_env import build_env
+from orch_env import build_env, resolve_module_file
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 from orch_env import PY
@@ -63,16 +63,9 @@ def check_impl_usable(impl_module, cwd):
     这样调用方可以报「被测模块不可用」，而不是混进测试失败。
     """
     # impl_module 可能是 'add' / 'project.utils' / 'project/utils'
-    name = impl_module if impl_module.endswith('.py') else impl_module + '.py'
-    rel = name.replace('.', os.sep) if os.sep not in name else name
-    path = os.path.join(cwd, rel)
-    if not os.path.exists(path):
-        alt = name.replace('.py', '').replace('.', os.sep) + '.py'
-        p2 = os.path.join(cwd, alt)
-        if os.path.exists(p2):
-            path = p2
-        else:
-            return False, 'IMPL_MISSING 被测代码不存在: %s（也试过 %s）' % (path, p2)
+    path, _tried = resolve_module_file(impl_module, cwd)
+    if path is None:
+            return False, 'IMPL_MISSING 被测代码不存在: %s（也试过 %s）' % (path, ' / '.join(_tried))
 
     # ① 语法
     try:

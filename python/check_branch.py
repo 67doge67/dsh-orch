@@ -19,7 +19,7 @@
   python check_branch.py <impl_module> <test_module> <cwd>
 """
 import sys, io, os, ast, json, subprocess
-from orch_env import build_env
+from orch_env import build_env, resolve_module_file
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 from orch_env import PY
@@ -132,16 +132,9 @@ def check_branch(impl_module, test_module, cwd, min_ratio=0.80):
       行覆盖用的 95%，分支因为分母小（通常只有几条），
       同样一个不可达分支占比会更高，所以放宽到 80%。
     """
-    name = impl_module if impl_module.endswith('.py') else impl_module + '.py'
-    rel = name.replace('.', os.sep) if os.sep not in name else name
-    impl_path = os.path.join(cwd, rel)
-    if not os.path.exists(impl_path):
-        alt = name.replace('.py', '').replace('.', os.sep) + '.py'
-        p2 = os.path.join(cwd, alt)
-        if os.path.exists(p2):
-            impl_path = p2
-        else:
-            return False, 'IMPL_MISSING 找不到被测文件: %s' % impl_path, {}
+    impl_path, _tried = resolve_module_file(impl_module, cwd)
+    if impl_path is None:
+            return False, 'IMPL_MISSING 找不到被测文件: %s' % ' / '.join(_tried), {}
 
     branches = find_branches(impl_path)
     if not branches:
