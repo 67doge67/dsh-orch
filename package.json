@@ -1,6 +1,6 @@
 {
   "name": "dsh-orch",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "多模型编排：把活派给 GPT/Claude 干，结果回到 agent 手里。派活、审阅、检查、pipeline 一条链。",
   "keywords": [
     "dsh",

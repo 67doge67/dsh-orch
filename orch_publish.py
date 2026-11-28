@@ -347,7 +347,7 @@ def main():
         return 1
 
     msg = a.message or (
-        'dsh-orch 0.1.0：多模型编排（11 个工具 + 视觉 + 一条命令安装）\n\n'
+        'dsh-orch 1.0.0：多模型编排（11 个工具 + 视觉 + 一条命令安装）\n\n'
         '- 11 个工具：dispatch / review / check / pipeline / agent / many\n'
         '  / models / gate / route / deliver / vision\n'
         '- 三态验收（pass / fail / unverified），失败不会冒充成功\n'
