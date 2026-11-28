@@ -52,11 +52,8 @@ import sys, io, os, json, time, re, shutil, subprocess, argparse
 from orch_env import build_env, needs_shell, to_argv, run_command
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-try:
-    from usage_track import UsageTracker
-except Exception:
-    UsageTracker = None
+# sys.path / UsageTracker 由 orch_env 统一处理（2026-11-28）
+from orch_env import UsageTracker
 
 # 能探测的就别写死：解释器和 llm_chat 都从 orch_config 拿
 from orch_env import PY, LLM_CHAT

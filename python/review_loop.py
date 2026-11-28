@@ -17,11 +17,8 @@ sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 # 能探测的就别写死：解释器和 llm_chat 都从 orch_config 拿
 from orch_env import PY, LLM_CHAT
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-try:
-    from usage_track import UsageTracker
-except Exception:
-    UsageTracker = None
+# sys.path / UsageTracker 由 orch_env 统一处理（2026-11-28）
+from orch_env import UsageTracker
 
 
 def resolve_test(a_test, lab):
@@ -70,7 +67,7 @@ LLM = os.environ.get('DSH_LLM_CHAT') or LLM_CHAT
 _HERE = os.path.dirname(os.path.abspath(__file__))
 LAB = os.environ.get('ORCH_LAB') or os.path.join(_HERE, '.orch-work', 'lab')
 OUT = os.environ.get('ORCH_OUT') or os.path.join(_HERE, '.orch-work')
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# sys.path 已由 orch_env 插入（2026-11-28）
 import judge_discrimination as _jd
 import check_impl as _ci
 

@@ -233,3 +233,29 @@ except Exception:
     _home = os.environ.get('DSH_HOME') or os.path.join(
         os.path.expanduser('~'), '.dsh')
     LLM_CHAT = os.path.join(_home, 'tools', 'llm_chat.py')
+
+
+# ===========================================================================
+# 同目录模块导入 + UsageTracker（2026-11-28 从 orch_agent / review_loop 抽出来）
+#
+# 原来这两个文件各写一遍：
+#     _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+#     try:
+#         from usage_track import UsageTracker
+#     except Exception:
+#         UsageTracker = None
+#
+# 为什么放在这里就够：orch_env 是它们**都要 import** 的基础模块
+# （拿 build_env / run_command / PY），所以它的 sys.path.insert
+# 在它们 import 的那一刻就已经生效了，不用各自再插一次。
+#
+# ★ 这只是「顺带修好」，不是「靠副作用」。如果以后有脚本不 import orch_env，
+#   它还是要自己插 sys.path —— 那时再说，不要为了消重复把依赖搞反。
+# ===========================================================================
+
+_sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+try:
+    from usage_track import UsageTracker
+except Exception:                    # usage_track 不在 → 不记用量，但流程照跑
+    UsageTracker = None
