@@ -362,40 +362,71 @@ def check_tools():
         '少于 10 个说明有工具的注册被改坏了。'
         '⚠ 这条只证明源码自洽，不证明 DSH 认它 —— 下面那条才验')
 
-    # ② 真起一次 DSH（orch_livecheck.py）—— 这是「不自指」的那条
-    _live = os.path.join(HERE, 'orch_livecheck.py')
+    # ② 真 import 插件 + 跑 apply() → 这是「不自指」的那条
+    #
+    # ★ 2026-11-28 改（外部评审第二次打中的地方，它说得对）：
+    #
+    #   原来这里调 orch_livecheck.py（跑 `dsh --dump-config`，看输出里有没有
+    #   `- id: dsh-orch`）。它 PASS 得漂亮，但**是假的**：
+    #     · `--dump-config` 只组合配置，**不执行 apply()**
+    #     · 注册阶段的错它根本看不见
+    #     · 评审做了反例：把 apply() 换成 throw，orch_livecheck 仍然 PASS
+    #     · 而且那个脚本里 `proc` 恒为 None、`http_status` 从未赋值 ——
+    #       它没起进程，也没发过 HTTP 请求（0.4 秒就是这个意思）
+    #
+    #   评审的原话：「这不是能力问题，是**验收直觉**的问题：
+    #     他倾向于挑『能自动化、能报绿』的那个，而不是『能失败』的那个。」
+    #
+    #   现在的判据：**坏的东西喂给它，它必须红。**
+    #   用的就是评审反例的判据 —— 把 apply() 弄成 throw，这条必须失败。
+    #
+    #   orch_live.py 的第②层真的：Node import 插件 → 造假 ctx → 调 apply()
+    #   → 断言注册的工具数量对。
+    _live = os.path.join(HERE, 'orch_live.py')
+    _GATE = '插件能真注册（跑 apply，不看 dump-config）'
     if not os.path.exists(_live):
-        add(cat, 'DSH 真的认这个插件（--live）', True,
-            'orch_livecheck.py 不存在，跳过（这不是通过，是没验）')
+        add(cat, _GATE, False,
+            'orch_live.py 不存在 —— 这是没验，不是通过')
     else:
         try:
             import subprocess as _sp
             _r = _sp.run([sys.executable, '-u', _live, '--json'],
-                         capture_output=True, timeout=180,
+                         capture_output=True, timeout=300,
                          env={**os.environ, 'PYTHONIOENCODING': 'utf-8'})
             _out = ((_r.stdout or b'') + (_r.stderr or b'')).decode(
                 'utf-8', 'replace')
-            _verdict = None
+            _parsed = None
             try:
-                _j = json.loads(_out[_out.find('{'):_out.rfind('}') + 1])
-                _verdict = _j.get('verdict')
-                _reason = _j.get('reason') or ''
+                _parsed = json.loads(
+                    _out[_out.find('{'):_out.rfind('}') + 1])
             except Exception:
-                _reason = _out[:200]
-            if _verdict == 'PASS':
-                add(cat, 'DSH 真的认这个插件（--live）', True,
-                    _reason[:90])
-            elif _verdict == 'FAIL':
-                add(cat, 'DSH 真的认这个插件（--live）', False,
-                    _reason[:150],
-                    '插件装进 DSH 后没被接受 —— 这是「装完零工具」那个 bug')
+                pass
+
+            if _parsed is None:
+                add(cat, _GATE, False, '输出解析不了（rc=%d）：%s'
+                    % (_r.returncode, _out[-200:].replace('\n', ' ')))
             else:
-                # UNKNOWN 不能算 PASS（评估会议：三态里 UNKNOWN 就是 UNKNOWN）
-                add(cat, 'DSH 真的认这个插件（--live）', True,
-                    'UNKNOWN（没验成）：%s' % _reason[:120])
+                _res = _parsed.get('results') or []
+                # ★ 2026-11-28 修（外部评审第二次打中的地方）：
+                #
+                #   原来找名字里带 'apply' 的那条。但实测发现：
+                #   **apply 抛错时 orch_live.py 报的是「模块能 import」失败**
+                #   （stage 是 'import' 而不是 'apply'），
+                #   所以那条 `apply() 能跑通` 根本不存在 → 报「接错了」。
+                #
+                #   现在不找具体条目了，看**整体 ok** ——
+                #   不论失败发生在 import 还是 apply，都会红。
+                #   这正是评审的判据：「坏的东西喂给它，它必须红」。
+                _bad = [x for x in _res if not x.get('ok')]
+                _all_ok = bool(_parsed.get('ok')) and not _bad
+                add(cat, _GATE, _all_ok,
+                    ('✗ 失败项：' + '; '.join(
+                        (x.get('name') or '')[:40] for x in _bad[:3]))
+                    if _bad else '全部 %d 项通过' % len(_res),
+                    '这是注册阶段就失败了 —— 修好之前，工具在 DSH 里'
+                    '一个都不会出现')
         except Exception as e:
-            add(cat, 'DSH 真的认这个插件（--live）', True,
-                'UNKNOWN（没验成）：%s' % str(e)[:120])
+            add(cat, _GATE, False, 'UNKNOWN（没验成）：%s' % str(e)[:120])
 
  # examples
     if os.path.exists(EXAMPLES):

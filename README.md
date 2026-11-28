@@ -31,7 +31,7 @@ DSH（DeepSeek Harness）插件：把活派给别的模型（GPT / Claude / Deep
 | **DSH 0.2.x** | 宿主 | 插件挂不上 |
 | **Node ≥ 20** | 跑测试和 package 检查 | `npm test` 失败 |
 | **Python 3.11+** | 所有后端脚本（CI 在 3.11 / 3.12 上验证） | 工具全部调不通 |
-| **`~/.dsh/tools/llm_chat.py`** | **需要你自己有一个**（见下方说明） | 所有要调模型的工具失败 |
+| **LLM 适配器** | **插件自带一个**（`python/llm_chat_default.py`，只 OpenAI 兼容）；你也可以放自己的 `~/.dsh/tools/llm_chat.py` 覆盖它 | 没配 key / base 时调不了模型 |
 | **PyYAML** | `orch_models` / `orch_panel` 读写凭据和配置 | 加模型失败 |
 
 **关于 `llm_chat.py`（这条要说清，之前写错了）**
@@ -53,7 +53,14 @@ python llm_chat.py --provider deepseek --model deepseek-chat \
 
 需要的参数：`--provider` `--model` `--ask` `--base`（可选）`--max-tokens` `--system`（可选）
 
-**本插件不打包它，也不碰你的 API key** —— key 由 `llm_chat.py` 自己从
+**插件自带一个适配器（`python/llm_chat_default.py`），只支持 OpenAI 兼容接口。**
+它不预设任何厂商地址 —— `--base` 要你显式给（`--base` 参数或 `DSH_LLM_BASE`
+环境变量）。理由和「模型强弱不预设」一样：厂商地址会变，写死的表半年就成负债。
+
+**要支持别的协议**，就在 `~/.dsh/tools/llm_chat.py` 放一个你自己的 ——
+它的优先级高于自带的那个。
+
+**本插件不碰你的 API key** —— key 由适配器自己从
 `~/.dsh/.credentials.yaml` 读。
 
 **替代方案**：`orch_vision.py` 是唯一不依赖它的脚本 —— 它自己实现了 PROVIDERS 表 +
