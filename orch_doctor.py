@@ -946,6 +946,59 @@ def check_judge_slot_quality():
         '实测：弱模型判「缺信息」会判错（glm-4-flash 1/4 正确）',
         '换成 deepseek-chat / qwen-max 这一档' if weak else '')
 
+
+
+# ============================================================
+# 14. 关键文件的内容特征（2026-11-28，评测指出的 bug 的延伸）
+# ============================================================
+def check_key_file_content():
+    """关键文件不只看「在不在」，还要看「里面是不是它」。
+
+    为什么加（评测者的话）：
+        「这个检查器只检测文件名。他那里确实没有那些工具，
+         但是因为有这些名字，所以他那就直接报有。」
+
+    之前已经修了 llm_chat.py（外部依赖）。
+    这条补上插件自己的关键文件 —— 文件被替换成别的东西时能查出来。
+    """
+    cat = '文件完整性'
+
+    # (文件, 必须有的一段内容, 说明)
+    SPECS = [
+        ('lib/index.js', 'registerAllTools',
+         'index.js 里应该有 registerAllTools 函数'),
+        ('lib/index.js', "name: 'orch_",
+         'index.js 里应该有工具的 name 声明'),
+        ('package.json', '"dsh-orch"',
+         'package.json 的 name 应该是 dsh-orch'),
+        ('package.json', '"version"',
+         'package.json 应该有 version 字段'),
+        ('cordis.patch.yml', 'dsh-orch',
+         'cordis.patch.yml 应该引用 dsh-orch'),
+        ('python/orch_config.py', 'def slot',
+         'orch_config.py 里应该有 slot 函数'),
+        ('python/orch_chain.py', 'def run_chain',
+         'orch_chain.py 里应该有 run_chain'),
+    ]
+
+    bad = []
+    for rel, needle, why in SPECS:
+        p = os.path.join(HERE, rel)
+        if not os.path.exists(p):
+            bad.append('%s 不存在' % rel)
+            continue
+        try:
+            txt = io.open(p, encoding='utf-8', errors='replace').read()
+        except Exception:
+            bad.append('%s 读不了' % rel)
+            continue
+        if needle not in txt:
+            bad.append('%s 里找不到 %r（%s）' % (rel, needle, why))
+
+    add(cat, '关键文件的内容对得上', not bad,
+        '; '.join(bad[:3]) if bad else
+        '查了 %d 个文件的特征内容' % len(SPECS))
+
 def main():
     # 在跑任何检查之前，记下「配置在不在」（因为后面的检查会自动创建它）
     global _STARTUP_HAS_CONFIG
@@ -982,6 +1035,7 @@ def main():
     check_counts_docs()
     check_required_slots()
     check_judge_slot_quality()
+    check_key_file_content()
 
     if a.json:
         print(json.dumps(results, ensure_ascii=False, indent=2))
