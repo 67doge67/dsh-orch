@@ -26,6 +26,21 @@
 ★ 关键语义：**突变没被捕获 = 测试有盲区**，不是「测试通过了」。
   这和 --live 那条规矩一样：没验成的不能算通过。
 
+## 为什么还要 baseline 检查（后补）
+
+早期版本是「改坏 → 跑测试 → 看红不红」。这有一个**假通过**：
+
+    如果原版测试**本来就是红的**（环境缺依赖、路径不对、上一次改动没恢复干净），
+    那么突变之后它当然还是红 → 被记成「caught（测试抓到了）」。
+    可它什么都没抓到——红是本来就红的，和这条突变没关系。
+
+所以现在每个突变在**改源码之前**先跑一遍原版测试作为基线：
+  · 原版绿（rc == 0）→ 继续走突变流程，结果才作数
+  · 原版红（rc != 0）→ 报 `baseline_red`（基线红），并说明这条突变不能用来判断
+
+★ 和「三态」同一条道理：**没有可用的对照，就不能宣布结果。**
+  基线红不是「测试抓到了」，也不是「测试有盲区」，是「这次实验无效」。
+
 ## 用法
 
     python tests/mutation.py            # 跑全部突变
@@ -34,8 +49,15 @@
 
 退出码：
     0  全部突变都被捕获（测试都有判别力）
-    1  有突变没被捕获（测试有盲区，要看）
+    1  有突变没被捕获（测试有盲区，要看）／或有突变基线红（这次实验无效）
     2  有突变改不动（代码变了，突变配置过期）
+
+状态（verdict）：
+    caught        突变了，测试红了 → 测试抓到了这个错
+    missed        突变了，测试还绿 → 测试有盲区
+    stale         改不动（old 找不到 / 文件不在 / 突变导致语法错）→ 配置过期
+    error         跑的过程出错（超时、异常等）
+    baseline_red  原版测试本来就是红的 → 这条突变不能用来判断
 """
 import json
 import os
@@ -131,7 +153,7 @@ for _k in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy',
 
 
 def run_one(m):
-    """跑一个突变。返回 ('caught'|'missed'|'stale'|'error', detail)"""
+    """跑一个突变。返回 ('caught'|'missed'|'stale'|'error'|'baseline_red', detail)"""
     src = os.path.join(PKG, m['file'].replace('/', os.sep))
     test = os.path.join(PKG, m['test'].replace('/', os.sep))
 
@@ -148,6 +170,33 @@ def run_one(m):
     bak = os.path.join(tempfile.gettempdir(),
                        'mutation-%d.bak' % os.getpid())
     shutil.copy2(src, bak)
+
+    # ---- 基线检查：先确认「未突变」的源码下测试本来是绿的 ----
+    # 放在改源码之前、try 之外：此刻源码还是原版，所以不需要额外备份/恢复，
+    # 也不会和 finally 的恢复逻辑纠缠。
+    # 若原版就红（缺依赖、环境坏了），突变后必然还红 → 会被误算成 caught。
+    try:
+        rb = subprocess.run([sys.executable, '-u', test],
+                            capture_output=True, timeout=300,
+                            env=ENV_BASE, cwd=PKG)
+        base_out = ((rb.stdout or b'') + (rb.stderr or b'')).decode('utf-8', 'replace')
+        base_rc = rb.returncode
+    except Exception as e:
+        try:
+            os.remove(bak)
+        except Exception:
+            pass
+        return 'error', '基线跑不起来: %s: %s' % (type(e).__name__, str(e)[:80])
+
+    if base_rc != 0:
+        try:
+            os.remove(bak)
+        except Exception:
+            pass
+        bad = [l.strip() for l in base_out.split('\n') if '✗' in l]
+        why = bad[0][:60] if bad else 'exit=%d' % base_rc
+        return ('baseline_red',
+                '原版测试就是红的（%s）—— 这次突变不能用来判断' % why)
 
     try:
         mutated = orig.replace(m['old'], m['new'], 1)
@@ -197,10 +246,12 @@ def main():
     n_missed = sum(1 for r in rows if r['verdict'] == 'missed')
     n_stale = sum(1 for r in rows if r['verdict'] == 'stale')
     n_err = sum(1 for r in rows if r['verdict'] == 'error')
+    n_baseline = sum(1 for r in rows if r['verdict'] == 'baseline_red')
 
     if as_json:
         print(json.dumps({'caught': n_caught, 'missed': n_missed,
                           'stale': n_stale, 'error': n_err,
+                          'baseline_red': n_baseline,
                           'results': rows}, ensure_ascii=False, indent=2))
     else:
         print('=' * 76)
@@ -208,22 +259,28 @@ def main():
         print('=' * 76)
         for r in rows:
             mark = {'caught': '✓ 捕获', 'missed': '✗ 盲区',
-                    'stale': '· 失效', 'error': '! 出错'}[r['verdict']]
+                    'stale': '· 失效', 'error': '! 出错',
+                    'baseline_red': '! 基线红'}[r['verdict']]
             print('  %-10s %-42s %s' % (mark, r['name'][:42], r['detail'][:46]))
         print()
-        print('  捕获 %d / 盲区 %d / 失效 %d / 出错 %d（共 %d 条突变）'
-              % (n_caught, n_missed, n_stale, n_err, len(rows)))
+        print('  捕获 %d / 盲区 %d / 失效 %d / 出错 %d / 基线红 %d（共 %d 条突变）'
+              % (n_caught, n_missed, n_stale, n_err, n_baseline, len(rows)))
         if n_missed:
             print()
             print('  ★ 有盲区：上面标「✗ 盲区」的突变没被测试捕获。')
             print('     这意味着如果代码真的被改成那样，测试不会红。')
             print('     要做的是：给那个测试补一个能覆盖该场景的用例。')
+        if n_baseline:
+            print()
+            print('  ! 有基线红：标「! 基线红」的突变，原版测试本来就是红的。')
+            print('     这时突变后当然也红，所以不能用它判断测试有没有判别力。')
+            print('     要先修好那个测试（依赖/路径/环境），再来看这条突变。')
         if n_stale:
             print()
             print('  · 有失效：标「· 失效」的突变配置过期了（代码变了）。')
             print('     更新 MUTATIONS 里的 old 文本。')
 
-    if n_missed or n_err:
+    if n_missed or n_err or n_baseline:
         return 1
     if n_stale:
         return 2

@@ -1101,11 +1101,11 @@ UNKNOWN  找不到 node / 找不到 DSH / 超时（**不算通过**）
 **为什么用 `--dump-config`**：输出是 DSH 自己生成的，不是我们代码里的常量。
 这和「正则扫自己的源码数工具名」是两回事 —— 后者读的是「我以为 DSH 会加载什么」。
 
-### 第二层：体检（44 项）
+### 第二层：体检（45 项）
 
 ```bash
-python orch_doctor.py           # 45 项，约 5 秒
-python orch_doctor.py --quick   # 43 项，跳过要跑子进程的
+python orch_doctor.py           # 45 项，约 12 秒
+python orch_doctor.py --quick   # 44 项，5 项报「没验」而非通过
 ```
 
 其中 **5 项是真跑测试**（不是看文件存在）：

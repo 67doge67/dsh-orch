@@ -187,14 +187,54 @@ def check():
         'README 里 %d 个参数都能对上' % len(all_args),
         '要么补参数，要么改 README' if unknown else '')
 
-    # ---------- ⑤ 体检项数：**不查**（2026-11-28 决定）----------
-    # 试过两种方法都不行：
-    #   ① 跑 orch_doctor.py --json 数项数 → 体检里又调 readme_check → 递归，
+    # ---------- ⑤ 体检项数（2026-11-28 用 --list 恢复）----------
+    # 历史，两次都不行：
+    #   ① 跑 orch_doctor.py --json 数项数 → 体检里又调本脚本 → 互相调用，
     #      体检从 5 秒变成 305 秒（真的发生过）
-    #   ② 数源码里 add( 的调用 → 循环里的 add 被数了多次，数出来 69，实际 45
-    # 所以这项不查。README 里体检项数写错的风险接受 ——
-    # 它不像「工具数」那样会误导用户（用户不会去数体检项）。
-    # 要查就手动跑一次体检看最后一行。
+    #   ② 数源码里 add( 的调用 → 循环里的 add 被数了多次，数出 69，实际 45
+    #
+    # 现在可以恢复了：orch_doctor.py 加了**静态注册表**，`--list --json`
+    # 只读注册表、不执行任何检查（毫秒级、零副作用），所以不会递归。
+    #
+    # ⚠ 口径不同，别当成精确比对：`--list` 给的是**检查函数**的个数，
+    #   README 写的是**执行完之后的结果条数** —— 不是一个单位，
+    #   现在目录只有十几项而结果是四十几条（差在「一个检查函数会 add 多条」）。
+    #   所以这里只做「数量级」粗筛：写成 3 项 / 450 项会被抓到，
+    #   差一两条的陈旧数字抓不到。要精确对数只能真跑体检，而那正是递归的来源。
+    n_catalog = None
+    err = ''
+    try:
+        r = subprocess.run(
+            [sys.executable, '-u', os.path.join(PKG, 'orch_doctor.py'),
+             '--list', '--json'],
+            capture_output=True, timeout=30, cwd=PKG,
+            env={**os.environ, 'PYTHONIOENCODING': 'utf-8'})
+        out = ((r.stdout or b'') + (r.stderr or b'')).decode('utf-8', 'replace')
+        j = json.loads(out[out.find('['):out.rfind(']') + 1])
+        n_catalog = len(j)
+    except Exception as e:
+        err = '%s: %s' % (type(e).__name__, str(e)[:70])
+
+    if n_catalog is None:
+        add('体检目录读得到（--list）', False, '跑不起来：' + err,
+            'python orch_doctor.py --list --json')
+    else:
+        lo, hi = n_catalog, n_catalog * 3
+        stated6 = []
+        for i, l in enumerate(lines, 1):
+            # 历史说明（「原来体检是 30 项」）不算当前声明 —— 和 ⑥ 同一个规矩
+            if re.search(r'原来|之前|原先|曾经', l):
+                continue
+            for m in re.finditer(r'体检[^\d\n]{0,14}(\d+)\s*项', l):
+                stated6.append((i, int(m.group(1))))
+        wrong6 = [(ln, n) for ln, n in stated6 if not (lo <= n <= hi)]
+        add('「体检 N 项」和检查目录同一个数量级（目录 %d 项）' % n_catalog,
+            bool(stated6) and not wrong6,
+            ('；'.join('L%d 写 %d' % x for x in wrong6[:4]) if wrong6
+             else '' if stated6
+             else 'README 里没写体检项数（不知道该不该有，先报出来）'),
+            '改 README 里的数字（或者 `python orch_doctor.py` 看最后一行）'
+            if wrong6 or not stated6 else '')
 
     # ---------- ⑥ README 里写的「N 行」和实际文件行数 ----------
     # 只查 README 里「文件名 + N 行」这种成对出现的

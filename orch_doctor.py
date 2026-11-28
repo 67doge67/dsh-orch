@@ -17,6 +17,8 @@ r"""orch_doctor.py —— 插件自检：查代码本身有没有被改坏
     python orch_doctor.py            体检（默认，约 3-5 秒）
     python orch_doctor.py --quick    只查最关键的（不跑 node / 不编译 python）
     python orch_doctor.py --json     机器读
+    python orch_doctor.py --list     只列检查目录（不执行检查，毫秒级）
+    python orch_doctor.py --list --json  同上，机器读 —— 别的脚本数项数走这条
 
 退出码：
     0  全过
@@ -1257,6 +1259,48 @@ def check_key_file_content():
         '; '.join(bad[:3]) if bad else
         '查了 %d 个文件的特征内容' % len(SPECS))
 
+# ============================================================
+# 检查目录（静态注册表，2026-11-28 加）
+#
+# 为什么：原来是 main() 里手工依次调 19 个 check_xxx()。
+# 后果：
+#   ① 没有「检查清单」这个东西可查 —— 想知道有几项，只能跑一遍
+#   ② 曾经有脚本为了数项数而跑体检，体检里又调那个脚本 → 互相调用，
+#      5 秒变 305 秒（真的发生过，见 tests/readme_check.py 的说明）
+#
+# 现在：执行和展示共用这一份注册表。
+#   `--list --json` 只读它，**不执行任何检查**（零副作用、毫秒级）
+#
+# 字段：(id, 类别, 函数, 是否收 quick 参数)
+#   · 收 quick 的函数由自己决定「跳过」怎么写 —— 它们会在结果里补一条
+#     「（--quick 跳过）」，所以 quick 模式的**项数基本不变**，变的是内容
+#     （full 45 项 / quick 44 项）。这一点和「跳掉就不 add」不同，别改成 continue，
+#     否则项数会少 5 项，README 和 check_counts_docs 的口径就全乱了。
+# ============================================================
+CHECKS = [
+    # (id, 类别, 函数, 是否收 quick 参数)
+    ('files',        '文件完整性',  check_files,              False),
+    ('tools',        '工具一致性',  check_tools,              False),
+    ('slots',        '槽位',        check_slots,              False),
+    ('caps',         '路由表',      check_caps,               False),
+    ('python',       'Python',      check_python,             True),
+    ('hardcoded',    '可移植性',    check_hardcoded,          False),
+    ('version_docs', '版本一致性',  check_version_docs,       False),
+    ('tool_count',   '文档一致性',  check_tool_count_docs,    False),
+    ('inline_guard', '安全',        check_inline_guard,       False),
+    ('hygiene',      '代码卫生',    check_hygiene,            False),
+    ('counts_docs',  '文档一致性',  check_counts_docs,        False),
+    ('req_slots',    '槽位',        check_required_slots,     False),
+    ('judge_slot',   '槽位',        check_judge_slot_quality, False),
+    ('key_files',    '文件完整性',  check_key_file_content,   False),
+    ('tristate',     '三态边界',    check_tristate,           True),
+    ('judge_store',  '沉淀库',      check_judge_store,        True),
+    ('chain_judge',  '汇总逻辑',    check_chain_judge,        True),
+    ('iso',          '隔离判定',    check_verify_isolation,   True),
+    ('readme',       '文档一致',    check_readme,             True),
+]
+
+
 def main():
     # 在跑任何检查之前，记下「配置在不在」（因为后面的检查会自动创建它）
     global _STARTUP_HAS_CONFIG
@@ -1272,7 +1316,25 @@ def main():
     ap.add_argument('--quick', action='store_true',
                     help='只查最关键的（不跑子进程）')
     ap.add_argument('--json', action='store_true', help='机器读')
+    ap.add_argument('--list', action='store_true',
+                    help='只列出检查目录（不执行任何检查，毫秒级）')
     a = ap.parse_args()
+
+    # 只读注册表就返回 —— 放在任何 check_xxx() 之前。
+    # 别的脚本要「数体检有几项」时走这条路，不会触发互相调用。
+    if a.list:
+        if a.json:
+            print(json.dumps(
+                [{'id': cid, 'cat': cat,
+                  'quick_skip': tq} for cid, cat, fn, tq in CHECKS],
+                ensure_ascii=False, indent=2))
+        else:
+            for cid, cat, fn, tq in CHECKS:
+                print('  %-14s %-14s %s%s' % (cid, cat, fn.__name__,
+                                              '（--quick 跳过）' if tq else ''))
+            print()
+            print('  共 %d 项' % len(CHECKS))
+        return 0
 
     if not a.json:
         print('=' * 74)
@@ -1280,25 +1342,13 @@ def main():
         print('=' * 74)
         print('  位置: %s' % HERE)
 
-    check_files()
-    check_tools()
-    check_slots()
-    check_caps()
-    check_python(quick=a.quick)
-    check_hardcoded()
-    check_version_docs()
-    check_tool_count_docs()
-    check_inline_guard()
-    check_hygiene()
-    check_counts_docs()
-    check_required_slots()
-    check_judge_slot_quality()
-    check_key_file_content()
-    check_tristate(quick=a.quick)
-    check_judge_store(quick=a.quick)
-    check_chain_judge(quick=a.quick)
-    check_verify_isolation(quick=a.quick)
-    check_readme(quick=a.quick)
+    # 执行走同一份注册表（顺序 = 注册表顺序，别在这里另起一套）
+    for _cid, _cat, _fn, _takes_quick in CHECKS:
+        if _takes_quick:
+            # 收 quick 的函数自己会补「（--quick 跳过）」那条，所以不 continue
+            _fn(quick=a.quick)
+        else:
+            _fn()
 
     if a.json:
         print(json.dumps(results, ensure_ascii=False, indent=2))
