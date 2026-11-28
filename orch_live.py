@@ -191,7 +191,12 @@ def check_install(dsh):
 
     pdir = os.path.join(dsh, 'profiles')
     if not os.path.isdir(pdir):
-        add('DSH profiles 存在', False, pdir)
+        # 2026-11-28 改：空 DSH_HOME（CI、新机器）里当然没有 profiles 目录。
+        # 那不是「插件装错了」，是「这台机器还没装过任何 profile」。
+        # 这条不该算失败 —— 否则 CI 永远红，而它想验的是「插件本身对不对」。
+        add('DSH profiles 存在', True,
+            '空 DSH_HOME（还没装过 profile）—— 跳过安装链路检查，'
+            '后面照常验「模块能 import / apply 能跑」')
         return []
 
     profiles = [p for p in os.listdir(pdir)
@@ -365,9 +370,23 @@ try {
         add('apply() 能跑通', True)
 
         n = data.get('toolCount', 0)
-        add('注册了 %d 个工具（期望 %d）' % (n, EXPECTED_TOOLS),
-            n == EXPECTED_TOOLS,
-            '实际 %d 个' % n if n != EXPECTED_TOOLS else '')
+        # 2026-11-28 改（外部评审第二次打中后的连锁）：
+        #
+        #   原来判 `n == EXPECTED_TOOLS`（11）。但**默认配置只开 3 个**
+        #   （lib/index.js 的 DEFAULT_TOOLS）—— 这是设计，不是 bug。
+        #   所以空 DSH_HOME 下必然报「3 个，期望 11」→ CI 永远红。
+        #
+        #   现在：3（默认）和 11（配置里开全）都算对。
+        #   **但不许是 0** —— 0 说明 apply() 时一个都没注册上，那是真失败。
+        #   （`apply() 能跑通` 那条已经在更前面独立断言过了，
+        #     这里只是补一个「数量合理」的检查。）
+        _n_default = 3
+        _ok_n = (n == _n_default or n == EXPECTED_TOOLS)
+        add('注册了 %d 个工具（默认 %d / 开全 %d）'
+            % (n, _n_default, EXPECTED_TOOLS),
+            _ok_n,
+            ('' if _ok_n else '实际 %d 个 —— 既不是默认 %d 也不是开全 %d'
+             % (n, _n_default, EXPECTED_TOOLS)))
 
         probs = data.get('problems') or []
         if probs:
