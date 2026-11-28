@@ -64,35 +64,25 @@ CONFIG_FILE = os.path.join(DSH_HOME, 'orch-config.json')
 # 别人用的时候改成自己的模型就行，不用改代码。
 DEFAULTS = {
     'version': 1,
-
-    'panel': {
-        'port': 8765,
-        'autoPort': True,      # 端口被占就自动 +1
-    },
-
+    'panel': {'port': 8765, 'autoPort': True},
     # 岗位槽位：岗位固定，坐的人可换
     'slots': {
         # ⚠ 下面这些模型名是作者机器上的「别名」（走 modelflare 中转），
         #   在公开环境里不存在。换人不用改代码，改 orch-config.json 或跑面板即可。
         #   orch_setup.py 会检测哪些在你这里调不通。
         'gatekeeper': {
-            'model': '',
-            'fallback': '',
+            'model': '', 'fallback': '',
             'label': '评审员（判断产物对不对）',
             'note': '这个岗位要有判断力。建议用你能拿到的较强模型。'
                     '没配的话 orch_gate 会抛 SlotNotConfigured，'
-            '明确告诉你「这是槽位空的，不是模型不存在」。',
+                    '明确告诉你「这是槽位空的，不是模型不存在」。',
         },
         'triage': {
-            'model': '',
-            'fallback': '',
-            'label': '分诊（第一关：值不值得派）',
+            'model': '', 'fallback': '', 'label': '分诊（第一关：值不值得派）',
             'note': '只要快，不需要聪明。DeepSeek / GLM 这类就够。',
         },
         'executor': {
-            'model': '',
-            'fallback': '',
-            'label': '执行者（默认干活的人）',
+            'model': '', 'fallback': '', 'label': '执行者（默认干活的人）',
             'note': '日常干活用它。想省钱选便宜的；真难题再临时指定强模型。',
         },
         # ---- 视觉专用槽位（2026-11-27 加）----
@@ -108,25 +98,18 @@ DEFAULTS = {
         #   要准确 → 换成 gemini / fable / opus
         #   换人只改配置/面板，不改代码
         'vision': {
-            'model': '',
-            'fallback': '',
-            'label': '看图（单张图片识别）',
+            'model': '', 'fallback': '', 'label': '看图（单张图片识别）',
             'note': '能看图的模型才行。本地 ollama（qwen3-vl）省钱，云端 gemini / claude 更准。',
         },
         'video': {
-            'model': '',
-            'fallback': '',
-            'label': '看视频（抽帧后理解内容）',
+            'model': '', 'fallback': '', 'label': '看视频（抽帧后理解内容）',
             'note': '先抽帧再送模型。视频比图贵 1-2 个数量级，别无脑加帧。',
         },
         'scout': {
-            'model': '',
-            'fallback': '',
-            'label': '侦察兵（查资料、摸底）',
+            'model': '', 'fallback': '', 'label': '侦察兵（查资料、摸底）',
             'note': '要快要便宜，不需要聪明。',
         },
     },
-
     # 路径（相对 ORCH_DIR 的会拼上）
     'paths': {
         'gatekeeper_prompt': 'GATEKEEPER-PROMPT.md',
@@ -134,7 +117,6 @@ DEFAULTS = {
         'status_file': None,           # None = DSH_HOME/orch-status.json
         'gate_cache': None,            # None = DSH_HOME/orch-gate-cache.json
     },
-
     # 对话模式（要求：界面能切）
     #   fresh    = 每轮新开，只带「任务 + 目录状态 + 进度条」—— 省 token
     #   continue = 累积全部历史 —— 同一工作更连贯，但越跑越贵
@@ -147,15 +129,9 @@ DEFAULTS = {
         # 所以「做完一件工作就新开一个对话」是默认行为，不需要额外开关。
         'contextMode': 'continue',
     },
-
     # 超时（秒）—— 不同环境网络速度不一样，所以可配
-    'timeouts': {
-        'gate': 600,
-        'gate_cheap': 120,
-        'probe': 180,
-        'dispatch': 300,
-        'panel_api': 60,
-    },
+    'timeouts': {'gate': 600, 'gate_cheap': 120, 'probe': 180,
+                 'dispatch': 300, 'panel_api': 60},
 }
 
 
@@ -227,63 +203,35 @@ def ensure_file():
     return CONFIG_FILE
 
 
-# ---------------------------------------------------------------------------
-# 三、便捷接口
-# ---------------------------------------------------------------------------
-
-# ---------------------------------------------------------------------------
-# 槽位：自由定义、可替换、可交换（2026-11-27 重写）
-#
-# 三条设计：
-#   ① 名字随便起 —— 不限于 gatekeeper/executor 那几个。
-#      slots 里有什么就是什么，配置写了 DEFAULTS 里没有的名字也能用。
-#   ② 值可以是模型，也可以是「引用」：
-#        'provider:model'  → 就用这个模型
-#        '@other_slot'     → 用另一个槽位里坐的人（这就是「交换」）
-#        '@@none'          → 明确空位（不是没配，是不想用）
-#   ③ 解析时防循环（@a -> @b -> @a 会停下并返回 None）
-# ---------------------------------------------------------------------------
-
+# 槽位值可直接指定模型或引用其他槽位；最大深度和循环检测避免无限递归。
 _MAX_SLOT_DEPTH = 8
+
+
+def _slot_value(name, field, depth, seen):
+    if depth > _MAX_SLOT_DEPTH or name in seen:
+        return None
+    seen = seen | {name}
+    cfg = load()
+    s = (cfg.get('slots') or {}).get(name)
+    if s is None:
+        s = DEFAULTS['slots'].get(name) or {}
+    value = s.get(field)
+    if not value:
+        return None
+    if isinstance(value, str) and value.startswith('@'):
+        ref = value[1:]
+        if ref == 'none' or not ref:
+            return None
+        return _slot_value(ref, field, depth + 1, seen)
+    return value
 
 
 def slot(name, _depth=0, _seen=None):
     """谁坐在这个岗位。返回 model 字符串（或 None）。
 
-    支持三种值：
-      · 'provider:model'  直接用
-      · '@other_slot'     引用另一个槽位（交换/兼任）
-      · '@@none'          明确空位 → 返回 None
-
-    防循环：@a → @b → @a 会在第 8 层停下并返回 None。
+    支持直接模型、@other_slot 引用及 @@none 明确空位；循环或超过 8 层返回 None。
     """
-    if _depth > _MAX_SLOT_DEPTH:
-        return None
-
-    seen = _seen if _seen is not None else set()
-    if name in seen:
-        return None          # 循环引用
-    seen = seen | {name}
-
-    cfg = load()
-    slots = cfg.get('slots') or {}
-    s = slots.get(name)
-    if s is None:
-        s = DEFAULTS['slots'].get(name) or {}
-
-    v = s.get('model')
-    if not v:
-        return None
-
-    if isinstance(v, str) and v.startswith('@'):
-        ref = v[1:]
-        if ref == 'none' or not ref:
-            return None      # 明确空位
-        return slot(ref, _depth + 1, seen)
-
-    return v
-
-
+    return _slot_value(name, 'model', _depth, _seen if _seen is not None else set())
 
 
 class SlotNotConfigured(Exception):
@@ -301,8 +249,7 @@ def require_slot(name):
         用户会看到一个「模型不存在」的错，然后去查模型名，
         而真正的问题是「槽位是空的」。**两种错的解法完全不同，不能混。**
 
-    用法：
-        model = require_slot('gatekeeper')   # 没配就抛，调用方不用判 None
+    用法：model = require_slot('gatekeeper')
     """
     m = slot(name)
     if not m:
@@ -318,53 +265,24 @@ def require_slot(name):
 
 def slot_fallback(name, _depth=0, _seen=None):
     """这个槽位的备胎。同样支持 @引用。"""
-    if _depth > _MAX_SLOT_DEPTH:
-        return None
-    seen = _seen if _seen is not None else set()
-    if name in seen:
-        return None
-    seen = seen | {name}
-
-    cfg = load()
-    slots = cfg.get('slots') or {}
-    s = slots.get(name)
-    if s is None:
-        s = DEFAULTS['slots'].get(name) or {}
-    v = s.get('fallback')
-    if not v:
-        return None
-    if isinstance(v, str) and v.startswith('@'):
-        ref = v[1:]
-        if ref == 'none' or not ref:
-            return None
-        return slot_fallback(ref, _depth + 1, seen)
-    return v
+    return _slot_value(name, 'fallback', _depth, _seen if _seen is not None else set())
 
 
 def slots():
-    """列出所有槽位（配置里的 + DEFAULTS 里的，配置优先）。
-
-    返回 dict: {名字: {'model':..., 'fallback':..., 'label':..., 'note':...,
-                      'resolved': 解析后真正用的模型}}
-    """
+    """列出所有槽位（配置里的 + DEFAULTS 里的，配置优先）。"""
     cfg = load()
-    merged = {}
-    for name, d in (DEFAULTS.get('slots') or {}).items():
-        merged[name] = dict(d)
+    merged = {name: dict(d) for name, d in (DEFAULTS.get('slots') or {}).items()}
     for name, d in (cfg.get('slots') or {}).items():
         if isinstance(d, dict):
-            base = merged.get(name) or {}
-            merged[name] = {**base, **d}
+            merged[name] = {**(merged.get(name) or {}), **d}
         else:
             merged[name] = d
-
     out = {}
     for name, d in merged.items():
-        if not isinstance(d, dict):
-            continue
-        item = dict(d)
-        item['resolved'] = slot(name)      # 解析 @引用后的真模型
-        out[name] = item
+        if isinstance(d, dict):
+            item = dict(d)
+            item['resolved'] = slot(name)
+            out[name] = item
     return out
 
 
@@ -374,28 +292,20 @@ def slot_names():
 
 
 def check_slot_chain(name, value):
-    """校验一个槽位值能不能用（防循环、防引用不存在的槽位）。
-
-    返回 (ok, msg)。set_slot 之前会调这个。
-    """
+    """校验一个槽位值能不能用（防循环、防引用不存在的槽位）。返回 (ok, msg)。"""
     if not isinstance(value, str) or not value.startswith('@'):
-        return True, ''       # 直接是模型名，不管
-
+        return True, ''
     ref = value[1:]
     if ref == 'none' or not ref:
-        return True, ''       # 明确空位
-
+        return True, ''
     if ref == name:
         return False, '不能引用自己（%s → %s）' % (name, value)
-
-    # 顺着引用链走，看会不会绕回来
     chain = [name]
     cur = ref
     for _ in range(_MAX_SLOT_DEPTH):
         if cur in chain:
             return False, '循环引用：%s' % ' → '.join(chain + [cur])
         chain.append(cur)
-        nxt = None
         cfg = load()
         s = (cfg.get('slots') or {}).get(cur)
         if s is None:
@@ -406,37 +316,23 @@ def check_slot_chain(name, value):
         cur = nxt[1:]
         if cur == 'none' or not cur:
             break
-
     return True, ''
 
 
 def set_slot(name, model=None, fallback=None, label=None, note=None):
-    """改一个槽位。
-
-    支持设置全新槽位（DEFAULTS 里没有的名字也行）——
-    这就是「自由定义」。
-    值可以是模型名，也可以是 '@other_slot'。
-    """
-    if model is not None:
-        ok, msg = check_slot_chain(name, model)
-        if not ok:
-            raise ValueError(msg)
-    if fallback is not None:
-        ok, msg = check_slot_chain(name, fallback)
-        if not ok:
-            raise ValueError(msg)
-
+    """改一个槽位；支持设置 DEFAULTS 里没有的新槽位。"""
+    for value in (model, fallback):
+        if value is not None:
+            ok, msg = check_slot_chain(name, value)
+            if not ok:
+                raise ValueError(msg)
     cfg = load()
     cfg.setdefault('slots', {})
     cur = cfg['slots'].get(name) or {}
-    if model is not None:
-        cur['model'] = model
-    if fallback is not None:
-        cur['fallback'] = fallback
-    if label is not None:
-        cur['label'] = label
-    if note is not None:
-        cur['note'] = note
+    for key, value in (('model', model), ('fallback', fallback),
+                       ('label', label), ('note', note)):
+        if value is not None:
+            cur[key] = value
     cur['updatedAt'] = time.strftime('%Y-%m-%dT%H:%M:%S')
     cfg['slots'][name] = cur
     save(cfg)
@@ -456,24 +352,15 @@ def remove_slot(name):
 def path(name):
     """按名字拿路径。相对路径会拼上 ORCH_DIR。"""
     cfg = load()
-    p = (cfg.get('paths') or {}).get(name)
-    if not p:
-        # 默认值
-        p = DEFAULTS['paths'].get(name)
+    p = (cfg.get('paths') or {}).get(name) or DEFAULTS['paths'].get(name)
     if not p:
         return None
-    if not os.path.isabs(p):
-        p = os.path.join(ORCH_DIR, p)
-    return p
+    return p if os.path.isabs(p) else os.path.join(ORCH_DIR, p)
 
 
 def context_mode():
-    """任务内部的对话粒度：continue（默认，连贯）/ fresh（每轮清空）。
-
-    注意：任务之间本来就是新会话 —— 每次 orch_deliver 调用是独立进程。
-    """
-    cfg = load()
-    m = ((cfg.get('defaults') or {}).get('contextMode') or 'continue')
+    """任务内部的对话粒度；任务之间本来就是新会话。"""
+    m = (load().get('defaults') or {}).get('contextMode') or 'continue'
     return m if m in ('fresh', 'continue') else 'continue'
 
 
@@ -493,12 +380,9 @@ def timeout(name):
 
 def port():
     """面板端口。autoPort 打开时，被占就往上找。"""
-    cfg = load()
-    panel = cfg.get('panel') or {}
+    panel = load().get('panel') or {}
     p = int(panel.get('port') or 8765)
-    if not panel.get('autoPort', True):
-        return p
-    return _find_free_port(p)
+    return _find_free_port(p) if panel.get('autoPort', True) else p
 
 
 def _find_free_port(start, tries=30):
@@ -535,8 +419,7 @@ def selftest():
     print()
     print('  【路径】')
     for k in (cfg.get('paths') or {}):
-        v = path(k)
-        print('    %-20s %s' % (k, v))
+        print('    %-20s %s' % (k, path(k)))
     print()
     print('  【超时】')
     for k, v in (cfg.get('timeouts') or {}).items():
