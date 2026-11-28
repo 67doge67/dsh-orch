@@ -222,6 +222,9 @@ def main():
     md.append('> 由 `orch_history.py` 从本机真实痕迹统计得出。')
     md.append('> 数据来源：`~/.dsh/llm-usage.log`、`~/.dsh/orch-status.json`、')
     md.append('> `~/.dsh/orch-judgments.jsonl`。**不上传、不伪造**。\n')
+    md.append('> ⚠ **这些记录不分版本** —— 它是这台机器上用这个工具的**全部**调用记录，')
+    md.append('> 混着早期版本。所以它证明的是「这个工具在这台机器上被长期用过」，')
+    md.append('> 不是「当前这个 commit 被用了 N 次」。\n')
 
     if not (has_usage or has_status or has_judge):
         md.append('**这台机器上没有 orch 的使用记录**（三个数据文件都不存在）。\n')
