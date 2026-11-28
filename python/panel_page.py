@@ -122,13 +122,49 @@ PAGE = r'''<!DOCTYPE html>
 <body>
 <div class="wrap">
   <h1><span id="livedot" class="dot live"></span>编排面板</h1>
+
+    <!-- ★ 2026-11-28 加（府主的需求）：
+         「要把我们的用户面板这里的作用也标出来。就比如说我们用户面板
+           可以让用户给模型换位置，他们的工位。也可以切换一些模式。」
+
+         用「工位」这个词 —— 比「岗位槽位」直观。
+         放在最顶上，让人一眼知道这个面板能干嘛，
+         而不是自己点开四个页签慢慢摸索。 -->
+    <div class="card" style="padding:12px 16px;margin:10px 0 14px;
+         background:rgba(167,139,250,.06);
+         border-color:rgba(167,139,250,.22)">
+      <div style="font-size:12px;color:#c4b5fd;margin-bottom:6px">
+        这个面板能干什么
+      </div>
+      <div style="font-size:12px;color:#8b93a5;line-height:1.9">
+        · <b style="color:#e6e9ef">给模型换工位</b> ——
+          「岗位」页里，每个活（评审员 / 分诊 / …）坐着哪个模型，
+          点下拉就能换。选项来自你自己登记过的那批。<br>
+        · <b style="color:#e6e9ef">切换模式</b> ——
+          「状态」页里两个开关：<b>对话模式</b>（每轮新开 / 连贯记全部历史）、
+          <b>自我迭代</b>（叫评审员 / 只把测试输出交给写代码的模型自己判断）。<br>
+        · <b style="color:#e6e9ef">登记模型</b> ——
+          「模型」页里加一个模型（provider / base / key），
+          登记过的才会出现在换工位的下拉里。<br>
+        · <b style="color:#e6e9ef">看用量</b> ——
+          「用量」页里按模型 / 按小时看 token 花在哪儿了。<br>
+        <span style="color:#5a6273">
+          ★ 面板是可选的 —— 不想用可以整个删掉，
+          命令行全都能干（见 README）。
+        </span>
+      </div>
+    </div>
   <div class="sub">谁在干什么 · <span id="updated">—</span></div>
 
   <div class="tabs">
-    <button class="tab on" data-tab="status">状态</button>
-    <button class="tab" data-tab="models">模型</button>
-    <button class="tab" data-tab="slots">岗位</button>
-    <button class="tab" data-tab="usage">用量</button>
+    <button class="tab on" data-tab="status"
+              title="切换模式（对话模式 / 自我迭代）+ 看正在跑和最近完成的任务">状态</button>
+    <button class="tab" data-tab="models"
+              title="登记模型：加 provider / base / key，登记过的才能派活">模型</button>
+    <button class="tab" data-tab="slots"
+              title="给模型换工位：每个活（评审员 / 分诊…）坐着哪个模型">岗位</button>
+    <button class="tab" data-tab="usage"
+              title="看 token 花在哪儿：按模型 / 按小时 / 输入最大的几次">用量</button>
   </div>
 
   <div id="err"></div>
@@ -282,7 +318,8 @@ PAGE = r'''<!DOCTYPE html>
 
   <!-- ===== 岗位页 ===== -->
   <div id="page-slots" style="display:none">
-    <h2>岗位槽位</h2>
+    <h2>工位 <span style="font-size:12px;color:#5a6273;font-weight:400">
+    每个活坐哪个模型 —— 点下拉换人</span></h2>
     <div class="sub" style="margin-bottom:12px">
       岗位是固定的，坐这个岗位的人可以随时换。换完立刻生效，不用重启。
     </div>
