@@ -40,11 +40,11 @@ orch_deliver(task, verify)
 | **11 个工具分别干什么** | [docs/tools.md](docs/tools.md) |
 | **那个面板（FAB / 抽屉 / 状态页）** | [docs/panel.md](docs/panel.md) |
 | **异步派活（mode:"async"）/ 橙色小点点** | [docs/async.md](docs/async.md) |
-| **常见问题 / 它**不**能干什么** | [docs/faq.md](docs/faq.md) |
+| **常见问题 / 它不能干什么** | [docs/faq.md](docs/faq.md) |
 | **我要改代码** | [docs/dev.md](docs/dev.md) |
 | **这东西可靠吗、谁做的、踩过哪些坑** | [docs/history.md](docs/history.md) |
 
-**还有几份「决策记录」（为什么某件事**没**做）：**
+**还有几份「决策记录」（为什么某件事没做）：**
 
 - [docs/scheduling-evidence.md](docs/scheduling-evidence.md) —— 调度投递实测（4.8 分钟排队那条）
 - [docs/watchdog-analysis.md](docs/watchdog-analysis.md) —— 为什么不需要独立 watchdog
