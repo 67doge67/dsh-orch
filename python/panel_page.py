@@ -322,6 +322,26 @@ PAGE = r'''<!DOCTYPE html>
   <div id="page-slots" style="display:none">
     <h2>工位 <span style="font-size:12px;color:#5a6273;font-weight:400">
     每个活坐哪个模型 —— 点下拉换人</span></h2>
+  <!-- ★ 2026-11-28 加（府主：「正在跑的时候能不能换」）：
+       这是最容易误会的地方，所以写在最前面：
+       换「评审员/门禁」立刻生效（每次评审都重读配置），
+       但换「干活的模型」不影响已经在跑的那个任务
+       —— 它的模型是启动时 --model 定死的。 -->
+  <div class="card" style="padding:10px 16px;margin:8px 0 14px;
+       background:rgba(240,180,41,.06);border-color:rgba(240,180,41,.22)">
+    <div style="font-size:12px;color:#f0b429;margin-bottom:4px">
+      改了什么时候生效？
+    </div>
+    <div style="font-size:12px;color:#8b93a5;line-height:1.8">
+      · <b style="color:#e6e9ef">评审员 / 门禁</b> ——
+        <b style="color:#4ade80">立刻生效</b>（下一次评审就用新模型，
+        因为每次评审都会重新读配置）。<br>
+      · <b style="color:#e6e9ef">干活的模型</b> ——
+        <b style="color:#f87171">不影响已经在跑的那个任务</b>
+        （它的模型在启动时就定死了；下一次派活才用新的）。<br>
+      · 想中途换干活的模型：先点「停止」，再重新派一次。
+    </div>
+  </div>
     <div class="sub" style="margin-bottom:12px">
       岗位是固定的，坐这个岗位的人可以随时换。换完立刻生效，不用重启。
     </div>
