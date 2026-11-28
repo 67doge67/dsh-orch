@@ -101,7 +101,10 @@ jobs:
 
       # ---------- ④b 自检（代码本身有没有被改坏） ----------
       - name: 插件自检
-        run: python orch_doctor.py
+        run: python orch_doctor.py --ci
+        # ★ --ci：跳过「验配置」的 4 项（槽位/路由表没填不算失败）。
+        #   CI 的 DSH_HOME 是空的，本来就没有 orch-config.json ——
+        #   那不是「代码坏了」，是「这台机器还没配」。两者不能混为一谈。
 
       # ---------- ⑤ 端到端（全新临时 DSH_HOME + fake LLM） ----------
       - name: 端到端交付

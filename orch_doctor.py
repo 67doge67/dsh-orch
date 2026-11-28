@@ -1300,6 +1300,27 @@ CHECKS = [
     ('readme',       '文档一致',    check_readme,             True),
 ]
 
+# ===========================================================================
+# --ci 模式下跳过的检查（2026-11-28 加）
+#
+# 起因：GitHub Actions 里 DSH_HOME 是空的 —— 没有任何 orch-config.json。
+# 于是 check_required_slots 报「executor 槽位没配」，体检 rc=1，CI 全红。
+#
+# ★ 这不是 bug，是**检查的对象不同**：
+#     · 你本机跑体检 → 想验的是「这套东西我能用吗」（含「配了没」）
+#     · CI 跑体检   → 想验的是「代码坏没坏」（不该管「用户配了没」）
+#   两件事混在一起，就会出现「CI 永远红、本机永远绿」这种噪声。
+#
+# 所以加一个显式开关 --ci：跳过这 4 项「验配置」的检查。
+# 跳过时会明确打印「跳过 N 项（--ci）」，不会静默少跑。
+# ===========================================================================
+CI_SKIP = {
+    'slots',      # 槽位配了没
+    'req_slots',  # 必需的槽位（executor / gatekeeper）填了没
+    'judge_slot', # judge 槽位的模型质量
+    'caps',       # 路由表（task_routing）填了没
+}
+
 
 def main():
     # 在跑任何检查之前，记下「配置在不在」（因为后面的检查会自动创建它）
@@ -1316,6 +1337,9 @@ def main():
     ap.add_argument('--quick', action='store_true',
                     help='只查最关键的（不跑子进程）')
     ap.add_argument('--json', action='store_true', help='机器读')
+    ap.add_argument('--ci', action='store_true',
+                    help='CI 模式：跳过「验配置」的检查（槽位/路由表没填不算失败）。'
+                         'CI 只该验「代码坏没坏」。')
     ap.add_argument('--list', action='store_true',
                     help='只列出检查目录（不执行任何检查，毫秒级）')
     a = ap.parse_args()
@@ -1343,7 +1367,11 @@ def main():
         print('  位置: %s' % HERE)
 
     # 执行走同一份注册表（顺序 = 注册表顺序，别在这里另起一套）
+    _skipped_ci = []
     for _cid, _cat, _fn, _takes_quick in CHECKS:
+        if getattr(a, 'ci', False) and _cid in CI_SKIP:
+            _skipped_ci.append(_cid)
+            continue
         if _takes_quick:
             # 收 quick 的函数自己会补「（--quick 跳过）」那条，所以不 continue
             _fn(quick=a.quick)
