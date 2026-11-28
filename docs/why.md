@@ -95,7 +95,8 @@ python python/review_loop.py --task "..." --a mfopenai:gpt-6.1-sol --b mfclaude:
 python python/review_loop.py --task "..." --a mfopenai:gpt-6.1-sol --self
 ```
 
-**在面板里也能开**（「自我迭代」开关，写进 `orch-config.json` 的 `defaults.reviewSelf`）。
+**在面板「设置」页也能开**（`defaults.reviewSelf`，写进 `orch-config.json`）。
+★ 2026-11-29 起这个开关**只在设置页** —— 状态页只管看和停，不放配置（同一个值只留一处 UI，避免两处不同步）。
 
 **⚠ 默认关闭，需要时才开。三个风险：**
 1. **测试输出模糊时它会改错地方**（`FAILED test_edge_case` —— 它不知道是 `[]` 还是 `None`）

@@ -9,7 +9,7 @@
 | 能做的事 | 在哪个页签 | 命令行有对应吗 |
 |---|---|---|
 | **给模型换工位** —— 每个活（评审员 / 分诊 / …）坐着哪个模型，点下拉就换 | 岗位 | 有：`orch-config.json` 的 `slots` |
-| **切换模式** —— 对话模式（每轮新开 / 连贯记全部历史）、自我迭代（叫评审员 / 只把测试输出交给写代码的模型自己判断） | 状态 | 有：`--context-mode` / `--self` |
+| **切换模式** —— 对话模式（每轮新开 / 连贯记全部历史）、自我迭代（叫评审员 / 只把测试输出交给写代码的模型自己判断） | **设置** | 有：`--context-mode` / `--self` |
 | **登记模型** —— 加 provider / base / key；登记过的才会出现在换工位的下拉里 | 模型 | **没有**（这个只有面板能做，或者手改 `orch-models.json`） |
 | **看用量** —— 按模型 / 按小时看 token 花在哪儿了 | 用量 | **没有**（命令行只能看原始日志） |
 | **停止任务** —— 正在跑的任务，卡片上点「停止」 | 状态 | 有：`orch_status.py` 的 `request_cancel()` |
@@ -29,7 +29,7 @@
 | 分组 | 能改的 | 改完要重启 DSH？ |
 |---|---|---|
 | **面板** | `panel.autoStart`（跟着 DSH 自启） | 不用 |
-| **默认行为** | `defaults.contextMode`（对话模式）、`defaults.reviewSelf`（自我迭代） | 不用 |
+| **默认行为** | `defaults.contextMode`（对话模式）、`defaults.reviewSelf`（自我迭代）、**`defaults.allowAsync`（允许异步派活，默认关）** | 不用 |
 | **工具开关** | `tools.enabled`（11 个工具的注册开关） | **要** |
 | **超时（秒）** | `timeouts.gate` / `gate_cheap` / `probe` / `dispatch` / `panel_api` | 不用 |
 | **路径** | `paths.python` / `orchestrator` / `gatekeeper_prompt` | **要** |
@@ -244,9 +244,9 @@ python python/orch_panel.py          # 起在 8765，自动开浏览器
 python python/orch_panel.py --port 9000
 ```
 
-四个页签：
+五个页签：
 ```
-状态   谁在跑什么、刚才完成了什么、对话模式开关
+状态   谁在跑什么、刚才完成了什么、停止任务（配置在设置页）
 模型   模型清单（含用途/评论）、添加模型（自动探针+评估+归档）
 岗位   槽位换人（改配置，不用改代码）
 用量   按模型/按小时的 token 和估算花费、IO 比异常标黄
