@@ -583,10 +583,18 @@ def check_tool_count_docs():
                 continue
             for m in re.finditer(r'(\d+)\s*个工具', t):
                 n = int(m.group(1))
-                if n not in allowed:
-                    ln = t[:m.start()].count('\n') + 1
-                    bad.append('%s:%d 说 %d 个（实际 %d / 子工具 %s）'
-                               % (rel, ln, n, actual, sub or '?'))
+                if n in allowed:
+                    continue
+                # 上下文排除（2026-11-28）：这些不是「工具总数」的表述
+                #   「默认只有 3 个工具」  → 说的是默认值
+                #   「想用第 4 个工具」    → 说的是序数
+                #   「可选 8 个工具」      → 说的是可选项数
+                ctx = t[max(0, m.start() - 12):m.end() + 6]
+                if any(k in ctx for k in ('默认', '可选', '第 ', '想用第', '只给')):
+                    continue
+                ln = t[:m.start()].count('\n') + 1
+                bad.append('%s:%d 说 %d 个（实际 %d / 子工具 %s）'
+                           % (rel, ln, n, actual, sub or '?'))
 
     add(cat, '文档里写的工具数和实际一致', not bad,
         ('共 %d 处：' % len(bad)) + '; '.join(bad[:3]) if bad else
