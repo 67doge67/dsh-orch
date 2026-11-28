@@ -1484,6 +1484,27 @@ MIT
 
 ---
 
+## 它到底被用过多少次？（`orch_history.py`，可复现）
+
+**不看宣传，看本机记录。** 这个工具从三个地方统计：
+
+```
+~/.dsh/llm-usage.log         每次调模型的记录（时间/厂商/模型/token）
+~/.dsh/orch-status.json      每次交付的执行状态
+~/.dsh/orch-judgments.jsonl  每次判定的分类记录
+```
+
+```bash
+python orch_history.py                    # 人读
+python orch_history.py --out my.md        # 写成 markdown
+python orch_history.py --days 7           # 只看最近 7 天
+```
+
+**★ 它不上传任何东西，只读本机文件。** 别人跑一遍，得到的是**他自己的**记录 ——
+所以这不是一份「作者说的数据」，而是一个「你可以自己验的统计」。
+
+（开发这台机器上的实际数据：[examples/real-history.md](examples/real-history.md)）
+
 ## 踩过的坑（[docs/lessons.md](docs/lessons.md)）
 
 **这个仓库最有价值的内容可能不是代码，是那份「我错在哪里」的记录。**
