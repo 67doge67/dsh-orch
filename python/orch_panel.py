@@ -864,7 +864,23 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({'ok': False, 'msg': 'orch_slots 没加载'}, 500)
                 return
             try:
-                self._json({'ok': True, 'slots': oslots.list_slots()})
+                # ★ 2026-11-28 加（府主：「干活的时候被换了会有什么后果」）：
+                #
+                #   实测结论：换槽位**不会**让正在跑的任务报错或中断 ——
+                #   因为 agent 的模型是启动时 --model 定死的，它根本不看槽位。
+                #
+                #   但用户会误以为「我换了，它现在用新的了」。
+                #   所以这里把「现在有几个任务在跑」一起返回，
+                #   让前端能说一句：「有 N 个任务在跑，换人对它们不生效」。
+                _running_n = 0
+                try:
+                    _d = ost._read() if ost else {}
+                    _running_n = len(_d.get('tasks') or {})
+                except Exception:
+                    _running_n = 0
+                self._json({'ok': True,
+                            'slots': oslots.list_slots(),
+                            'running': _running_n})
             except Exception as e:
                 self._json({'ok': False, 'msg': str(e)[:120]}, 500)
             return

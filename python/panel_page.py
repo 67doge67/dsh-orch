@@ -341,6 +341,8 @@ PAGE = r'''<!DOCTYPE html>
         （它的模型在启动时就定死了；下一次派活才用新的）。<br>
       · 想中途换干活的模型：先点「停止」，再重新派一次。
     </div>
+    <div id="slots-running" style="font-size:12px;color:#f87171;
+         margin-top:6px;display:none"></div>
   </div>
     <div class="sub" style="margin-bottom:12px">
       岗位是固定的，坐这个岗位的人可以随时换。换完立刻生效，不用重启。
@@ -911,7 +913,32 @@ async function loadSlots() {
     const d = await r.json();
     if (!d.ok) return;
     renderSlots(d.slots || {});
-  } catch (e) {}
+
+    // 有任务在跑时提醒一句 —— 换人对它们不生效（agent 的模型启动时就定死了），
+    // 但也不报错、不中断。不说清的话人会以为换了就生效了。
+    const box = document.getElementById('slots-running');
+    if (box) {
+      const n = (d && d.running) || 0;
+      if (n > 0) {
+        box.style.display = '';
+        box.textContent = '⏳ 现在有 ' + n
+          + ' 个任务在跑 —— 换人对它们不生效（它们用的是启动时的模型），'
+          + '也不会中断或报错。下次派活才用新模型。';
+      } else {
+        box.style.display = 'none';
+        box.textContent = '';
+      }
+    }
+  } catch (e) {
+    // ★ 2026-11-28：原来这里是 `catch (e) {}`（静默吞）——
+    //   面板读不到工位时，用户会看到一片空白但不知道原因。
+    const box = document.getElementById('slots-running');
+    if (box) {
+      box.style.display = '';
+      box.style.color = '#f87171';
+      box.textContent = '读工位失败：' + e.message;
+    }
+  }
 }
 
 function renderSlots(slots) {
