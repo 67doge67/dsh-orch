@@ -39,7 +39,6 @@
 import io
 import json
 import os
-import time
 import uuid
 
 sys_path_hint = None  # 占位，避免 import 时报错

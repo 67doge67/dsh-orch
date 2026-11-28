@@ -48,8 +48,8 @@
 
 要真隔离，只有一条路：换一个用户 / 换一台机器 / 用 OS 级沙箱。
 """
-import sys, io, os, json, time, re, shutil, subprocess, argparse
-from orch_env import build_env, needs_shell, to_argv, run_command
+import sys, io, os, json, time, subprocess, argparse
+from orch_env import build_env, run_command
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 # sys.path / UsageTracker 由 orch_env 统一处理（2026-11-28）

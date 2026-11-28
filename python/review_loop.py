@@ -11,7 +11,6 @@
   python review_loop.py --task "..." --a provider:model --b provider:strong-model --rounds 3
 """
 import sys, io, os, json, subprocess, argparse, time, ast
-from orch_env import build_env
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 # 能探测的就别写死：解释器和 llm_chat 都从 orch_config 拿

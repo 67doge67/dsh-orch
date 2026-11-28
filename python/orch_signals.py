@@ -34,10 +34,8 @@ r"""orch_signals.py —— 规则抽信号（judge 的地基，不调模型）
 
 import argparse
 import hashlib
-import io
 import json
 import os
-import re
 import sys
 
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')

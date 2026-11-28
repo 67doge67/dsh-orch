@@ -35,7 +35,6 @@ import json
 import os
 import shlex
 import subprocess
-import sys
 import time
 
 from orch_env import build_env

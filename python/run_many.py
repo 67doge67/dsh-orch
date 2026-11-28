@@ -25,7 +25,7 @@ import subprocess
 import sys
 import time
 
-from orch_env import build_env, needs_shell, to_argv, run_command
+from orch_env import build_env, run_command
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 HERE = os.path.dirname(os.path.abspath(__file__))

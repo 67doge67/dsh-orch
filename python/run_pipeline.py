@@ -11,7 +11,7 @@ r"""把五步检查包成一个函数：run_pipeline(test_module, impl_module, l
   python run_pipeline.py --test test_parse_hard --impl add --lab <lab目录>
   python run_pipeline.py --register test_parse_hard --lab <lab目录>   # 只做 ④⑤
 """
-import sys, io, os, ast, json, argparse, time
+import sys, os, json, argparse, time
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

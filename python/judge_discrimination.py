@@ -5,7 +5,7 @@
   现在只验证了"裁判能加载"，没验证"裁判能区分对错"
   → 空实现跑一遍，如果还绿，说明断言是恒真的/写反的，裁判不可信
 """
-import sys, io, os, ast, json, subprocess, shutil
+import sys, io, os, ast, subprocess, shutil
 from orch_env import build_env
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 

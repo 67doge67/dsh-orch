@@ -13,7 +13,7 @@
   正确实现的全绿前提下，被测文件里"可执行但没被执行"的行 > 0
   → 报出具体行号，供人判断哪些是漏测的关键行为
 """
-import sys, io, os, re, json, subprocess
+import sys, io, os, json, subprocess
 from orch_env import build_env, resolve_module_file
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
