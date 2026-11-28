@@ -63,10 +63,42 @@ PKG = os.path.dirname(HERE)
 DELIVER = os.path.join(PKG, 'python', 'orch_deliver.py')
 PY = sys.executable
 
+# 测试用到的临时 DSH_HOME（退出时全删）
+_TEST_HOMES = []
+
+
+def _cleanup_homes():
+    import shutil as _sh
+    for h in _TEST_HOMES:
+        _sh.rmtree(h, ignore_errors=True)
+
+
+import atexit as _atexit
+_atexit.register(_cleanup_homes)
+
 ENV = {**os.environ, 'PYTHONIOENCODING': 'utf-8'}
 for _k in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy',
            'DSH_HOME'):
     ENV.pop(_k, None)
+
+# ★ 2026-11-29 修（府主：「我现在看见编排里面有 4 个，随便写个文件在跑」）：
+#
+#   这个测试会真的跑 orch_deliver（要验三态 exit code），
+#   而 orch_deliver 会往 **真实** 的 ~/.dsh/orch-status.json 里登记任务。
+#   它只清理 workdir（shutil.rmtree），**从来不清理 status 里的任务** ——
+#   于是每跑一次体检，面板上就多 4 个永远「running」的「随便写个文件」。
+#
+#   实测：00:12:11 一次性留了 4 个 tz 僵尸。
+#
+#   修法：给测试一个**隔离的 DSH_HOME**（临时目录）。
+#     · orch_deliver 写的 status / 取消标记 / 用量日志全落在临时目录
+#     · 测试结束后整个删掉
+#     · 真实 ~/.dsh 一个字节都不碰
+#
+#   ★ 这正是「测试不该污染生产数据」的通例 ——
+#     同目录下的 judge_store / chain_judge / verify_isolation 也该这么办。
+ENV['DSH_HOME'] = tempfile.mkdtemp(prefix='tristate-home-')
+_TEST_HOMES.append(ENV['DSH_HOME'])
 
 results = []
 
