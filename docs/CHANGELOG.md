@@ -108,6 +108,43 @@ orch_deliver(task=..., model=..., workdir=..., verify=..., mode="async")
 **最终解法**：把状态页的配置卡片**全删了**（对话模式 / 自我迭代都搬到设置页）。
 **同一个值只留一处 UI** → 从根上消除不同步的可能。
 
+### ⑤ 修「任务过一会又冒出来」
+
+**现象**（府主报的）：跑完的任务会**反复冒出来**，像是又从没结束过。
+
+**根因**：`finish()` 只改 `status`，**不改 `state`**：
+
+```python
+def finish(tid, status, ...):
+    t['status'] = status        # ← 只改这个
+    t['ended'] = _now()
+    d['finished_recent'].insert(0, t)   # ← 移进已完成
+    # ★ 从来没改 state！
+```
+
+于是任务被移进 `finished_recent` 时，`state` 还停在 `begin()` 写的 `'running'`。
+**面板画卡片时优先看 `state`** → 一个早就结束的任务显示成「运行中」→ 看起来就是「又冒出来一个」。
+
+**实测**：`finished_recent` 里 22 条**全是** `state='running'`、`conclusion=None`。
+
+**修**：`finish()` 按 `status` 推 `state` 和 `conclusion`：
+
+| status | state | conclusion（只在为空时补） |
+|---|---|---|
+| `pass` / `fail` / `unverified` | `completed` | `verified_pass` / `verified_fail` / `unverified` |
+| `error` | `failed` | `unverified` |
+| `cancelled` | `cancelled` | `unverified` |
+| `stale` | `abandoned` | `unverified` |
+
+**★ 两个要点：**
+- `pass` / `fail` / `unverified` **都**是 `completed` —— 它们表示「跑完了，验收有结论」，区别在 `conclusion` 不在 `state`
+- `conclusion` **只在为空时补** —— 因为 `orch_deliver` 走的是 `set_state(completed, conclusion='verified_pass')` 再 `finish()`，那时已经是真值，不能被覆盖
+
+**修后**：22 条从 `state=running` 变成 `state=completed / conclusion=verified_pass`。
+
+**★ 这是个典型 bug**：「两个字段描述同一件事，但只有一个被更新」。
+判据应该是 —— **每个写 `status` 的地方，都要问一句 `state` 要不要跟着走**。
+
 ---
 
 ## 三、文档
