@@ -643,10 +643,29 @@ function renderSlots(slots) {
       const cur = inp ? (inp.value || '').trim() : '';
 
       const opts = [];
-      // 当前值不在 known 里 → 先放一个「当前值」选项（老配置不丢）
       const ids = known.map(m => ((m.provider ? m.provider + ':' : '')
                                   + (m.model || '')));
-      if (cur && ids.indexOf(cur) < 0) {
+
+      // ★ 2026-11-28 修（府主：「我这里怎么会有 2 个 6.1SOL，我明明只有一个」）：
+      //
+      //   老配置里存的是 `gpt-6.1-sol`（不带 provider），
+      //   而 known 里登记的是 `mfopenai:gpt-6.1-sol` —— 字符串不一样。
+      //   我上一版只做严格相等比较 → 判成「未登记」→ 单独列一行
+      //   → 下拉里就出现两个「GPT-6.1 Sol」（一个带 provider、一个不带）。
+      //
+      //   现在做**宽松匹配**：
+      //     当前值 = "gpt-6.1-sol"，known 里有 "mfopenai:gpt-6.1-sol"
+      //     → 取冒号后面那半段比，相等就算同一个模型。
+      //   匹配上就不再单独列，直接选中 known 那一项（带 provider，更明确）。
+      function looseMatch(cur, id) {
+        if (cur === id) return true;
+        const bare = (s) => String(s || '').split(':').pop();
+        return bare(cur) === bare(id);
+      }
+      const matchedId = ids.find(id => looseMatch(cur, id)) || null;
+
+      if (cur && !matchedId) {
+        // 真的没登记过 —— 才单独列一行
         opts.push('<option value="' + esc(cur) + '">' + esc(cur)
                   + '（当前，未登记）</option>');
       }
@@ -659,8 +678,15 @@ function renderSlots(slots) {
       // 最后一个：手动输入
       opts.push('<option value="__manual__">✏️ 手动输入…</option>');
       sel.innerHTML = opts.join('');
-      // 选中当前值
-      sel.value = cur && ids.indexOf(cur) >= 0 ? cur : (cur || '__manual__');
+      // 选中：优先用宽松匹配到的那个（带 provider 的规范写法）
+      if (matchedId) {
+        sel.value = matchedId;
+        if (inp) inp.value = matchedId;   // 一并把隐藏输入框的值规范成带 provider
+      } else if (cur) {
+        sel.value = cur;
+      } else {
+        sel.value = '__manual__';
+      }
 
       // 选了「手动输入」→ 显示输入框并聚焦
       sel.addEventListener('change', () => {
