@@ -1024,7 +1024,7 @@ lib/
   config.js         ~140 行  配置 / 路径解析 / 环境检查
   process.js        ~170 行  子进程执行 + 退出码收尾
   validate.js       ~100 行  参数校验（数值范围 / 文件存在 / argparse 劫持）
-  model.js          ~110 行  调 llm_chat.py / 拆 provider:model
+  model.js          ~142 行  调 llm_chat.py / 拆 provider:model
   tools/
     deliver.js      ~180 行  orch_deliver
     models.js       ~130 行  orch_models
@@ -1038,7 +1038,7 @@ lib/
     route.js         ~70 行  orch_route
 ```
 
-**为什么拆**：`index.js` 原来是 1545 行，现在是 251 行 —— 之前改一个工具要在里面翻 1000 行。
+**为什么拆**：`index.js` 从 1545 行拆成了上面的 15 个文件（现在 251 行）—— 之前改一个工具要在里面翻 1000 行。
 拆的方法是「只搬代码不改行为」，每拆一块都跑 `--live` 对比工具列表
 （`orch_livecheck.py` 真起一次 DSH，看它认不认这个插件）。
 
