@@ -41,7 +41,13 @@ EXAMPLES = os.path.join(HERE, 'examples', 'tool-calls.json')
 TESTS = os.path.join(HERE, 'tests', 'contract.test.mjs')
 CAPS = os.path.join(PY_DIR, 'model_capabilities.json')
 
-results = [] # (类别, 名称, 状态, 详情)
+results = []
+
+# 启动时的快照（2026-11-28）：
+#   为什么要：其他检查会调 _oc.load()，而 load() 在配置不存在时会自动创建它。
+#   等 check_required_slots 跑到时，文件已经存在了 —— 它会误判成「用户配了但空」。
+#   所以这里在**任何检查跑之前**记一下。
+_STARTUP_HAS_CONFIG = None # (类别, 名称, 状态, 详情)
 
 
 def add(cat, name, ok, detail='', fix=''):
@@ -848,10 +854,28 @@ def check_required_slots():
     """
     cat = '槽位'
 
-    slug = None
+    # ⚠ 顺序很重要（2026-11-28 踩过）：
+    #   _oc.load() 在配置不存在时会**自动创建**它（ensure_file）。
+    #   所以必须先判断文件在不在，再 load —— 不然 has_cfg 永远是 True。
     try:
         sys.path.insert(0, PY_DIR)
         import orch_config as _oc
+    except Exception as e:
+        add(cat, '能读配置', False, str(e)[:80])
+        return
+
+    try:
+        _dsh_home = _oc.DSH_HOME
+    except Exception:
+        _dsh_home = os.environ.get('DSH_HOME') or os.path.join(
+            os.path.expanduser('~'), '.dsh')
+    cfg_path = os.path.join(_dsh_home, 'orch-config.json')
+    # 优先用启动快照（main 里记的）；没有就现场看
+    has_cfg = (_STARTUP_HAS_CONFIG if _STARTUP_HAS_CONFIG is not None
+               else os.path.exists(cfg_path))
+
+    slug = None
+    try:
         slug = _oc.load()
     except Exception as e:
         add(cat, '能读配置', False, str(e)[:80])
@@ -863,12 +887,16 @@ def check_required_slots():
 
     missing = [x for x in REQUIRED
                if not (slots.get(x) or {}).get('model')]
-    # vision 留空是允许的（不用看图），所以只 warn executor
     hard_missing = [x for x in missing if x == 'executor']
 
-    add(cat, 'executor 配了模型（派活必需）', not hard_missing,
-        '没配就调不了 orch_deliver / orch_agent',
-        'python orch_setup.py --fill')
+    if not has_cfg:
+        # 还没配过 —— 这是正常状态，只是提醒
+        add(cat, 'executor 配了模型（派活必需）', True,
+            '还没生成配置（全新环境正常）—— 跑 --fill 就会填')
+    else:
+        add(cat, 'executor 配了模型（派活必需）', not hard_missing,
+            '没配就调不了 orch_deliver / orch_agent',
+            'python orch_setup.py --fill')
 
     if 'vision' in missing:
         add(cat, 'vision 配了模型（看图必需）', True,
@@ -883,6 +911,16 @@ def check_required_slots():
             % ', '.join(used_unused))
 
 def main():
+    # 在跑任何检查之前，记下「配置在不在」（因为后面的检查会自动创建它）
+    global _STARTUP_HAS_CONFIG
+    try:
+        _h = os.environ.get('DSH_HOME') or os.path.join(
+            os.path.expanduser('~'), '.dsh')
+        _STARTUP_HAS_CONFIG = os.path.exists(
+            os.path.join(_h, 'orch-config.json'))
+    except Exception:
+        _STARTUP_HAS_CONFIG = False
+
     ap = argparse.ArgumentParser(description='dsh-orch 自检')
     ap.add_argument('--quick', action='store_true',
                     help='只查最关键的（不跑子进程）')
