@@ -121,7 +121,7 @@ PAGE = r'''<!DOCTYPE html>
 </head>
 <body>
 <div class="wrap">
-  <h1><span id="livedot" class="dot live"></span>编排面板<span style="font-size:11px;color:#3a4152;font-weight:400;margin-left:10px" title="页面版本标记 —— 看不到「停止」按钮时，对比这个号就知道是不是浏览器缓存了旧页面">v2026-11-29-0030（停止按钮版）</span></h1>
+  <h1><span id="livedot" class="dot live"></span>编排面板<span style="font-size:11px;color:#3a4152;font-weight:400;margin-left:10px" title="页面版本标记 —— 看不到「停止」按钮时，对比这个号就知道是不是浏览器缓存了旧页面">v2026-11-29-0100（停止+超时提示版）</span></h1>
 
     <!-- ★ 2026-11-28 加（府主的需求）：
          「要把我们的用户面板这里的作用也标出来。就比如说我们用户面板
@@ -436,6 +436,7 @@ function card(t, isRunning){
     ${isRunning ? (t.cancel_requested
         ? `<div class="meta" style="margin-top:8px">
              <span style="color:#f0b429">⏹ 已请求停止，等它跑完当前这一步…</span>
+             <span style="color:#5a6273">${cancelWaitHint(t)}</span>
            </div>`
         : `<div class="meta" style="margin-top:8px">
              <button class="btn small" data-cancel-id="${esc(t.id||'')}"
