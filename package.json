@@ -2,6 +2,25 @@
   "name": "dsh-orch",
   "version": "1.0.0",
   "description": "多模型编排：把活派给 GPT/Claude 干，结果回到 agent 手里。派活、审阅、检查、pipeline 一条链。",
+  "author": {
+    "name": "DeepSeek",
+    "note": "代码、文档、测试由 DeepSeek（DSH 上的 AI agent）生成；需求、方向与预算由 67doge67 提供。"
+  },
+  "contributors": [
+    {
+      "name": "67doge67",
+      "role": "需求 / 方向 / 预算"
+    }
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/67doge67/dsh-orch.git"
+  },
+  "homepage": "https://github.com/67doge67/dsh-orch",
+  "bugs": {
+    "url": "https://github.com/67doge67/dsh-orch/issues"
+  },
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -9,7 +28,6 @@
     "multi-model",
     "orchestration"
   ],
-  "type": "module",
   "main": "lib/index.js",
   "exports": {
     ".": "./lib/index.js",
@@ -33,17 +51,6 @@
     "orch_history.py",
     "orch_ui_smoke.py"
   ],
-  "dsh": {
-    "bundle": {
-      "patch": "./cordis.patch.yml"
-    },
-    "client": {
-      "platform": "web",
-      "immediately": true,
-      "entry": "./client/client.js"
-    }
-  },
-  "license": "MIT",
   "scripts": {
     "test": "node --test tests/contract.test.mjs tests/examples.test.mjs",
     "verify:package": "node scripts/verify-package.mjs",
@@ -60,14 +67,15 @@
   "engines": {
     "node": ">=20"
   },
-  "author": {
-    "name": "DeepSeek",
-    "note": "代码、文档、测试由 DeepSeek（DSH 上的 AI agent）生成；需求、方向与预算由 67doge67 提供。"
-  },
-  "contributors": [
-    {
-      "name": "67doge67",
-      "role": "需求 / 方向 / 预算"
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "entry": "./client/client.js"
     }
-  ]
+  },
+  "type": "module"
 }
