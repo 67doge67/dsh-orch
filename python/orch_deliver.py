@@ -552,14 +552,38 @@ def main():
     attempts = []
     T0 = time.time()
 
-    # 状态面板：登记这次任务（写不进去也不影响）
+    # 状态面板：登记这次任务
+    #
+    # ★★ 2026-11-29 修（府主：「我都没看见他们跑的状态」的真根因）：
+    #
+    #   原来这里传的第 5 个参数是 `_guess_provider_safe(a.model)` ——
+    #   而这个函数**从来没定义过**（全文件只有这一处调用，没有 def）。
+    #   于是每次跑都抛 NameError → 被 `except Exception: _tid = None` **静默吞掉**
+    #   → status 里**永远没有任务** → 面板永远显示「现在没有在跑的任务」。
+    #
+    #   ★ 为什么一直没被发现：
+    #     except 把它吞了，而且注释写着「写不进去也不影响」——
+    #     那句话本身是对的（状态面板是可选功能），但它掩盖了一个**必然失败**。
+    #
+    #   ★ 怎么修：
+    #     orch_status.begin() 的 provider 是这个签名：begin(kind, model, task,
+    #     workdir='', provider='')。不传就由 begin 内部自己猜（它有 _guess_provider）。
+    #     所以直接不传 —— 少一个可能出错的点。
+    #
+    #   ★ 顺便把 except 改成**会说话**：
+    #     状态写不进去仍然不影响交付（这是设计），但要打出来，
+    #     不能让它再静默三年。
     _tid = None
     if _ost:
         try:
-            _tid = _ost.begin('deliver', a.model, a.task, workdir,
-                              _guess_provider_safe(a.model))
-        except Exception:
+            _tid = _ost.begin('deliver', a.model, a.task, workdir)
+        except Exception as _e_tid:
             _tid = None
+            # 不静默：这不影响交付，但用户会「看不到任务」，得让他知道原因
+            sys.stderr.write(
+                '[orch_deliver] 提示：状态面板登记失败（%s: %s）。'
+                '这次任务不会出现在面板上，但交付本身照常。\n'
+                % (type(_e_tid).__name__, str(_e_tid)[:120]))
 
     # ---- 0. 先查 workdir 是不是真项目（提醒风险）----
     repo_hits = looks_like_real_repo(workdir)
