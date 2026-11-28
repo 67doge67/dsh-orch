@@ -430,10 +430,12 @@ def do_fill(dsh):
     if not strong:
         strong = available[-1][1]
 
+    # 只填「真的有人读」的槽位（2026-11-28）：
+    #   executor   → orch_chain / orch_agent 派活都要      ★ 必填
+    #   gatekeeper → orch_gate / review                  按需，但有 key 就顺手填
+    #   triage / scout → 目前没有任何代码读，填了也不生效，所以不填
     PLAN = {
         'executor': cheapest,
-        'scout': cheapest,
-        'triage': cheapest,
         'gatekeeper': strong,
     }
 
@@ -491,14 +493,49 @@ def do_fill(dsh):
     io.open(cfg_path, 'w', encoding='utf-8').write(
         json.dumps(cfg, ensure_ascii=False, indent=2))
 
+    # 输出时标出「必填 / 按需 / 未使用」（2026-11-28）
+    # 为什么：用户问「槽位空出来之后，哪些必须填？」
+    # 查代码的结论：
+    #   executor  → orch_chain / orch_agent 派活都要              ★ 必填
+    #   vision    → orch_vision（默认 3 工具之一）                ★ 必填
+    #   gatekeeper→ orch_gate / review（非默认工具）               按需
+    #   video     → orch_vision --video                            按需
+    #   triage / scout → 目前没有任何代码读                       未使用
+    TAGS = {
+        'executor': '★ 必填（派活要用）',
+        'vision': '★ 必填（看图的默认工具）',
+        'gatekeeper': '按需（开 gate/review 才要）',
+        'video': '按需（看视频才要）',
+        'triage': '⚠ 未使用（填了也不生效）',
+        'scout': '⚠ 未使用（填了也不生效）',
+    }
+
     print('  填好了：')
     for name, model in filled:
-        print('    %-12s → %s' % (name, model))
+        print('    %-12s → %-32s %s'
+              % (name, model, TAGS.get(name, '')))
     if skipped:
         print()
         print('  没动的（已经有值，或者没有合适的）：')
         for name, why in skipped:
-            print('    %-12s %s' % (name, why))
+            print('    %-12s %-32s %s' % (name, why, TAGS.get(name, '')))
+
+    print()
+    _slots = cfg.get('slots') or {}
+    has_exec = bool((_slots.get('executor') or {}).get('model'))
+    has_vis = bool((_slots.get('vision') or {}).get('model'))
+
+    if has_exec:
+        print('  ✓ executor 配好了 —— 可以派活了')
+    else:
+        print('  ✗ executor 还没配 —— 不配就调不了 orch_deliver / orch_agent')
+        print('    → 换个有 key 的 provider，或手改 ~/.dsh/orch-config.json')
+
+    if has_vis:
+        print('  ✓ vision 配好了 —— 可以看图了')
+    else:
+        print('  · vision 留空了 —— 不用看图就不影响；要看图就填一个能看图的模型')
+        print('    （本地 ollama:qwen3-vl:8b，或云端 gemini / claude）')
 
     print()
     ok('配置文件: %s' % cfg_path)

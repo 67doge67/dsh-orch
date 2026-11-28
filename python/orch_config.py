@@ -71,6 +71,8 @@ DEFAULTS = {
         #   在公开环境里不存在。换人不用改代码，改 orch-config.json 或跑面板即可。
         #   orch_setup.py 会检测哪些在你这里调不通。
         'gatekeeper': {
+            # 按需：只有开 orch_gate / review 时才需要
+'required': False,
             'model': '', 'fallback': '',
             'label': '评审员（判断产物对不对）',
             'note': '这个岗位要有判断力。建议用你能拿到的较强模型。'
@@ -78,10 +80,15 @@ DEFAULTS = {
                     '明确告诉你「这是槽位空的，不是模型不存在」。',
         },
         'triage': {
+            # ⚠ 目前没有任何代码读这个槽位（2026-11-28 核实过）。
+            #   填了也不会生效，留着是为了将来可能的用途。
+            'unused': True,
             'model': '', 'fallback': '', 'label': '分诊（第一关：值不值得派）',
             'note': '只要快，不需要聪明。DeepSeek / GLM 这类就够。',
         },
         'executor': {
+            # ★ 必填：orch_chain / orch_agent 派活都用它
+'required': True,
             'model': '', 'fallback': '', 'label': '执行者（默认干活的人）',
             'note': '日常干活用它。想省钱选便宜的；真难题再临时指定强模型。',
         },
@@ -98,14 +105,21 @@ DEFAULTS = {
         #   要准确 → 换成 gemini / fable / opus
         #   换人只改配置/面板，不改代码
         'vision': {
+            # ★ 必填：orch_vision 是默认 3 工具之一（不用看图可以留空）
+'required': True,
             'model': '', 'fallback': '', 'label': '看图（单张图片识别）',
             'note': '能看图的模型才行。本地 ollama（qwen3-vl）省钱，云端 gemini / claude 更准。',
         },
         'video': {
+            # 按需：只有 --video 时才需要
+'required': False,
             'model': '', 'fallback': '', 'label': '看视频（抽帧后理解内容）',
             'note': '先抽帧再送模型。视频比图贵 1-2 个数量级，别无脑加帧。',
         },
         'scout': {
+            # ⚠ 目前没有任何代码读这个槽位（2026-11-28 核实过）。
+            #   填了也不会生效，留着是为了将来可能的用途。
+            'unused': True,
             'model': '', 'fallback': '', 'label': '侦察兵（查资料、摸底）',
             'note': '要快要便宜，不需要聪明。',
         },

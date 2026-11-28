@@ -828,6 +828,60 @@ def check_counts_docs():
         % (n_tests, n_checks),
         '改完测试或体检项后，同步改文档里的数字')
 
+
+
+# ============================================================
+# 12. 必填槽位有没有配（2026-11-28）
+# ============================================================
+def check_required_slots():
+    """必填槽位（executor / vision）有没有配模型。
+
+    为什么加这条（用户的问题）：
+        「槽位空出来之后，需要告诉新来的用户，哪些空位是必须要填的？」
+
+    查代码的结论：
+        executor  → orch_chain / orch_agent 派活都要       ★ 必填
+        vision    → orch_vision（默认 3 工具之一）         ★ 必填
+        gatekeeper→ orch_gate / review（非默认工具）        按需
+        video     → orch_vision --video                    按需
+        triage / scout → 目前没有任何代码读                未使用
+    """
+    cat = '槽位'
+
+    slug = None
+    try:
+        sys.path.insert(0, PY_DIR)
+        import orch_config as _oc
+        slug = _oc.load()
+    except Exception as e:
+        add(cat, '能读配置', False, str(e)[:80])
+        return
+
+    slots = (slug or {}).get('slots') or {}
+    REQUIRED = ['executor', 'vision']
+    UNUSED = ['triage', 'scout']
+
+    missing = [x for x in REQUIRED
+               if not (slots.get(x) or {}).get('model')]
+    # vision 留空是允许的（不用看图），所以只 warn executor
+    hard_missing = [x for x in missing if x == 'executor']
+
+    add(cat, 'executor 配了模型（派活必需）', not hard_missing,
+        '没配就调不了 orch_deliver / orch_agent',
+        'python orch_setup.py --fill')
+
+    if 'vision' in missing:
+        add(cat, 'vision 配了模型（看图必需）', True,
+            '没配 → orch_vision 会报「槽位是空的」（不用看图可以不管）')
+
+    # 未使用的槽位如果填了，提醒一下
+    used_unused = [x for x in UNUSED
+                   if (slots.get(x) or {}).get('model')]
+    if used_unused:
+        add(cat, '未使用的槽位没白填', True,
+            '%s 填了但当前没有代码读它们（不影响功能）'
+            % ', '.join(used_unused))
+
 def main():
     ap = argparse.ArgumentParser(description='dsh-orch 自检')
     ap.add_argument('--quick', action='store_true',
@@ -852,6 +906,7 @@ def main():
     check_inline_guard()
     check_hygiene()
     check_counts_docs()
+    check_required_slots()
 
     if a.json:
         print(json.dumps(results, ensure_ascii=False, indent=2))
