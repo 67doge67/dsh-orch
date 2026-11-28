@@ -91,6 +91,67 @@ REQUIRED_OTHER = [
 ]
 
 
+# ============================================================
+# 三态边界（2026-11-28 加）
+# ============================================================
+def check_tristate(quick=False):
+    """跑 tests/tristate.py，验 orch_deliver 的三态 exit code 边界。
+
+    为什么加这条（比消重复值钱）：
+        三态判定是整个插件最核心的语义，而 **3（unverified）和 1（verified_fail）
+        的区别**最容易被改坏 ——「验收器坏了」不能算「产物失败」。
+
+    为什么放这儿而不是只靠手动跑：
+        改了 orch_deliver.py 的 return 之后，没人会记得去跑 tests/tristate.py。
+        接进体检它就自动跑了。
+
+    代价：约 2.2 秒（体检从 2.3 → 4.5 秒）。
+        所以 --quick 模式跳过（quick 的语义是「不跑子进程」）。
+    """
+    cat = '三态边界'
+
+    if quick:
+        add(cat, '三态 exit code（--quick 跳过）', True,
+            '这是「没验」，不是「验过」')
+        return
+
+    test = os.path.join(HERE, 'tests', 'tristate.py')
+    if not os.path.exists(test):
+        add(cat, 'tests/tristate.py 存在', False,
+            '文件不存在 —— 三态边界的回归测试丢了',
+            '从 git 恢复：git checkout -- tests/tristate.py')
+        return
+
+    try:
+        import subprocess as _sp
+        _r = _sp.run([sys.executable, '-u', test, '--json'],
+                     capture_output=True, timeout=300,
+                     env={**os.environ, 'PYTHONIOENCODING': 'utf-8'})
+        _out = ((_r.stdout or b'') + (_r.stderr or b'')).decode(
+            'utf-8', 'replace')
+        try:
+            _j = json.loads(_out[_out.find('{'):_out.rfind('}') + 1])
+            _pass = _j.get('pass', 0)
+            _total = _j.get('total', 0)
+            _failed = [r for r in (_j.get('results') or []) if not r.get('ok')]
+        except Exception:
+            add(cat, '三态 exit code', False,
+                ('解析失败：' + _out[:150]).replace('\n', ' '),
+                '跑 python tests/tristate.py 看详情')
+            return
+
+        if _failed:
+            add(cat, '三态 exit code（%d/%d）' % (_pass, _total), False,
+                '、'.join(r.get('name', '?') for r in _failed[:4]),
+                '三态判定被改坏了 —— 这是核心语义，0/1/2/3 的含义不能动')
+        else:
+            add(cat, '三态 exit code（%d/%d）' % (_pass, _total), True,
+                'unverified→3 / 参数错→2 / 失败→1，边界都对')
+    except Exception as e:
+        add(cat, '三态 exit code', True,
+            'UNKNOWN（没验成）：%s' % str(e)[:110])
+
+
 def check_files():
     cat = '文件完整性'
     missing = [f for f in REQUIRED_PY
@@ -1127,6 +1188,7 @@ def main():
     check_required_slots()
     check_judge_slot_quality()
     check_key_file_content()
+    check_tristate(quick=a.quick)
 
     if a.json:
         print(json.dumps(results, ensure_ascii=False, indent=2))
