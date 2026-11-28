@@ -138,15 +138,63 @@ def check_dsh_home():
 
 
 def check_llm_chat(dsh):
-    """DSH 自带的 llm_chat.py（外部依赖，不是本插件的东西）"""
+    """DSH 自带的 llm_chat.py（外部依赖，不是本插件的东西）
+
+    2026-11-28 修（昨晚评测指出的 bug）：
+        原来只 os.path.exists() —— 有个同名文件就报「在」，
+        不管里面是不是真的 llm_chat。
+        评测者那边确实没有这个工具，但因为有同名文件，检查器直接报有。
+
+    现在要过三道：
+        ① 文件存在
+        ② 不是空的，且看起来是 python（有 def / import）
+        ③ 里面有 llm_chat 的特征参数（--provider / --model / --ask）
+
+    ⚠ 不试跑 --help：那会启动一个 python 进程，装的时候不该这么重。
+      三道静态检查已经足够区分「真 llm_chat」和「同名空壳」。
+    """
     p = os.path.join(dsh, 'tools', 'llm_chat.py')
-    if os.path.exists(p):
-        ok('llm_chat.py 在', p)
-        return True
-    warn('找不到 llm_chat.py', p,
-         fix='这是 DSH 自带的，装 DSH 时就有了。'
-             '如果没有，说明 DSH 装得不完整，或者你用的是精简版')
-    return False
+
+    if not os.path.exists(p):
+        warn('找不到 llm_chat.py', p,
+             fix='这是 DSH 自带的，装 DSH 时就有了。'
+                 '如果没有，说明 DSH 装得不完整，或者你用的是精简版')
+        return False
+
+    # ② 不是空壳
+    try:
+        size = os.path.getsize(p)
+    except Exception:
+        size = 0
+    if size < 500:
+        warn('llm_chat.py 存在但是个空壳（只有 %d 字节）' % size, p,
+             fix='它应该是 DSH 自带的那个几百行的脚本。'
+                 '这个文件看着是占位的 —— 删掉，让 DSH 重新放一份，'
+                 '或者从 README「如果 llm_chat.py 不存在」那节复制骨架')
+        return False
+
+    try:
+        txt = io.open(p, encoding='utf-8', errors='replace').read()
+    except Exception:
+        txt = ''
+
+    if not ('def ' in txt and ('import ' in txt or 'from ' in txt)):
+        warn('llm_chat.py 存在但看着不像 python 脚本', p,
+             fix='里面既没有 def 也没有 import —— 可能是个同名文件（.txt 改名之类）')
+        return False
+
+    # ③ 有没有 llm_chat 的特征参数
+    FEATURES = ('--provider', '--model', '--ask')
+    missing = [f for f in FEATURES if f not in txt]
+    if missing:
+        warn('llm_chat.py 存在但不像 llm_chat（缺参数 %s）'
+             % ', '.join(missing), p,
+             fix='真 llm_chat 支持 --provider / --model / --ask。'
+                 '这个文件可能不是它 —— 从 README 那节复制骨架，或重装 DSH')
+        return False
+
+    ok('llm_chat.py 在（%d 字节，有 --provider/--model/--ask）' % size, p)
+    return True
 
 
 def find_profiles(dsh):
