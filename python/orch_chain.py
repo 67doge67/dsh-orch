@@ -221,6 +221,106 @@ def step_check(verify_spec, workdir, timeout=300, snapshot=None):
                 stderr=(v.get('stderr') or '')[-800:])
 
 
+def step_review(task, workdir, model=None, timeout=600, max_files=8):
+    """环节④（可选）：评审员看一眼产物。
+
+    ★ 评估会议的硬要求：
+        「评审是主观判断，结果必须**原样返回**给用户，不能折叠成 pass/fail」
+        「gate 失败不改变顶层 status（评审是建议，不是判决）」
+
+    所以这个环节返回的 `review` 字段是模型的原话，不是布尔值。
+    ok 只表示「评审跑起来了没」，不表示「产物好不好」。
+
+    参数：
+        model: 不传就走 gatekeeper 槽位（槽位空会抛 SlotNotConfigured，
+               这里 catch 住，返回 kind='no_model'，不改变顶层 status）
+    """
+    import time
+    t0 = time.time()
+
+    # 收集产物（workdir 里的文件，截断）
+    parts = []
+    try:
+        files = []
+        for root, dirs, fs in os.walk(workdir):
+            dirs[:] = [d for d in dirs if not d.startswith('.')]
+            for f in fs:
+                if f.startswith('.'):
+                    continue
+                files.append(os.path.join(root, f))
+            if len(files) >= max_files * 3:
+                break
+
+        files = files[:max_files]
+        for p in files:
+            rel = os.path.relpath(p, workdir)
+            try:
+                txt = io.open(p, encoding='utf-8', errors='replace').read()
+            except Exception:
+                continue
+            if len(txt) > 2000:
+                txt = txt[:2000] + '…（截断）'
+            parts.append('### %s\n```\n%s\n```' % (rel, txt))
+    except Exception as e:
+        return {'step': 'review', 'ok': False, 'kind': 'read_error',
+                'error': '读产物失败: %s' % str(e)[:120],
+                'elapsed': round(time.time() - t0, 1)}
+
+    if not parts:
+        return {'step': 'review', 'ok': False, 'kind': 'empty_workdir',
+                'error': 'workdir 里没有可读的文件（可能是模型没产出东西）',
+                'elapsed': round(time.time() - t0, 1)}
+
+    artifact = '任务：' + task + '\n\n工作目录里的文件：\n\n' + '\n\n'.join(parts)
+
+    purpose = ('用户让另一个模型做这件事：' + task
+               + '\n\n请判断产物有没有真的完成这件事。'
+               + '\n这是**建议**，不是判决 —— 你的意见会原样给用户看。')
+
+    # 先显式取槽位（2026-11-28）：
+    # 不显式取的话，call_gatekeeper(model=None) 会崩在
+    # `if ':' in model` → 「argument of type 'NoneType' is not iterable」，
+    # 用户看到这个不知道是「槽位没配」。
+    if not model:
+        try:
+            model = _cfg.slot('gatekeeper')
+        except Exception:
+            model = None
+        if not model:
+            return {'step': 'review', 'ok': False, 'kind': 'no_model',
+                    'error': 'review=True 但 gatekeeper 槽位是空的。\n'
+                             '  → 跑 python orch_setup.py --fill，'
+                             '或手改 ~/.dsh/orch-config.json 的 slots.gatekeeper.model\n'
+                             '  （不影响交付结果 —— 评审是建议，不是判决）',
+                    'elapsed': round(time.time() - t0, 1)}
+
+    try:
+        import orch_gate as _gate
+        ok, text, err, secs = _gate.call_gatekeeper(
+            artifact, purpose, model=model, timeout=timeout)
+    except Exception as e:
+        # gate 模块崩了 → 不改变顶层 status
+        return {'step': 'review', 'ok': False, 'kind': 'gate_failed',
+                'error': '评审环节跑不起来: %s' % str(e)[:150],
+                'elapsed': round(time.time() - t0, 1)}
+
+    if not ok:
+        return {'step': 'review', 'ok': False, 'kind': 'gate_failed',
+                'error': (err or '')[:200],
+                'elapsed': round(secs or (time.time() - t0), 1)}
+
+    # ★ 原样返回，不折叠
+    return {
+        'step': 'review',
+        'ok': True,
+        'kind': None,
+        'reviewer_model': model or '(gatekeeper 槽位)',
+        'review': text,          # ← 原话，不加工
+        'elapsed': round(secs or (time.time() - t0), 1),
+    }
+
+
+
 # ============================================================
 # 链
 # ============================================================
@@ -230,7 +330,7 @@ def run_chain(task, workdir, verify_spec=None,
               max_seconds=900, allow='python',
               fallback_model=None, fallback_max_seconds=0, max_attempts=2,
               verify_timeout=300, context_mode='fresh',
-              force_real_repo=False):
+              force_real_repo=False, review=False, review_model=None):
     """跑整条链。返回评估会议定的结构（含 chain 数组）。"""
     chain = []
     started = time.time()
@@ -316,7 +416,13 @@ def run_chain(task, workdir, verify_spec=None,
         chain.append(c2)
         final = c2
 
-    # ⑥ 判定
+    # ⑥ review（可选，Step 4）
+    #    ⚠ 关键：评审不改变顶层 status（评估会议：评审是建议，不是判决）
+    if review:
+        rv = step_review(task, workdir, model=review_model)
+        chain.append(rv)
+
+    # ⑦ 判定
     status = final.get('status') or 'unverified'
     if status == 'verified_pass':
         verdict = ('升级后通过（%s → %s）' % (model1, used_fallback)
@@ -364,6 +470,11 @@ def main():
     ap.add_argument('--context-mode', default='fresh', choices=['fresh', 'continue'])
     ap.add_argument('--force-real-repo', action='store_true',
                     help='允许在看起来是真项目的目录里跑')
+    ap.add_argument('--review', action='store_true',
+                    help='交付后让评审员（gatekeeper 槽位）看一眼。'
+                         '结果原样放在 chain 里，不改变顶层 status')
+    ap.add_argument('--review-model', default='',
+                    help='评审员用哪个模型（不写就走 gatekeeper 槽位）')
     ap.add_argument('--json', action='store_true')
     a = ap.parse_args()
 
@@ -379,6 +490,8 @@ def main():
         verify_timeout=a.verify_timeout,
         context_mode=a.context_mode,
         force_real_repo=a.force_real_repo,
+        review=a.review,
+        review_model=a.review_model or None,
     )
 
     if a.json:
