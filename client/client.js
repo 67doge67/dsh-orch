@@ -414,7 +414,9 @@ async function discoverPanelUrl() {
         fab = document.createElement('div')
         fab.id = FAB_ID
         fab.innerHTML = '<span class="dot"></span><span>编排</span><span class="n"></span>'
-        fab.title = '编排面板'
+        // ★ 版本标记：重启 DSH 后把鼠标悬停在 FAB 上看这个字符串，
+        //   就知道加载的是新版还是旧版。
+        fab.title = '编排面板 · v2026-11-28-2220（CORS+ping 版）'
         document.body.appendChild(fab)
         applyPos()
 

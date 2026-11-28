@@ -38,7 +38,8 @@
     },
     "client": {
       "platform": "web",
-      "immediately": true
+      "immediately": true,
+      "entry": "./client/client.js"
     }
   },
   "license": "MIT",
