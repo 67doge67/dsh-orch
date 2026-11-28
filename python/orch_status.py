@@ -226,6 +226,23 @@ def cleanup_abandoned(max_age_seconds=0, true_grace=60):
         for tid, t in list(tasks.items()):
             if not isinstance(t, dict):
                 continue
+            # ★★ 2026-11-29 二次修（async 状态被误标暴露的）：
+            #
+            #   判据不能只看「pid 还在不在」—— 因为**正常完成的任务，
+            #   它的进程也退出了**（跑完就退，这是对的）。
+            #   于是「成功完成」和「崩溃了没收拾」在 pid 上没有区别。
+            #
+            #   更稳的判据：**已经到终态的任务根本不该被 clean 碰。**
+            #   终态 = completed / cancelled / failed / abandoned。
+            #   （它们本应该已经被 finish() 移到 finished_recent，
+            #     还留在 tasks 里说明 finish() 还没跑完 —— 那就再等等。）
+            _st = t.get('state') or ''
+            if _st in ('completed', 'cancelled', 'failed', 'abandoned'):
+                continue
+            # 已经有结论的也不碰（conclusion 非空 = 验收已经做完了）
+            if t.get('conclusion'):
+                continue
+
             pid = t.get('pid')
             if not pid:
                 continue          # 老任务，没记 pid → 不动

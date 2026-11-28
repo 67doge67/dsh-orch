@@ -904,14 +904,6 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path.startswith('/api/status'):
             try:
-                # ★ 2026-11-29（SOL 步骤 4）：先清「进程已经不在」的任务，
-                #   再做时间维度的 stale 清理。两步分开，因为 _file_lock 不可重入。
-                try:
-                    _n_ab, _ = ost.cleanup_abandoned()
-                    if _n_ab:
-                        print('  （清理了 %d 个 abandoned 任务）' % _n_ab)
-                except Exception as _e_ab:
-                    print('  ⚠ abandoned 清理失败: %s' % str(_e_ab)[:100])
                 ost.cleanup_stale()
                 d = ost._read()
                 payload = json.dumps(d, ensure_ascii=False).encode('utf-8')
@@ -946,6 +938,17 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def print_once():
+    # ★ 2026-11-29（async 竞态修正）：
+    #   abandoned 清理**只在这里跑**（启动时一次），不放在 /api/status 里。
+    #   原因：/api/status 每 2 秒被轮询，async 子进程刚退出、还没 finish()
+    #   的窗口会被撞上 → 「成功完成」被误判成「生产中断」。
+    #   启动时跑一次就够：僵尸任务是上次实例遗留的，不会在运行期间突然出现。
+    try:
+        _n_ab, _ = ost.cleanup_abandoned()
+        if _n_ab:
+            print('  （清理了 %d 个 abandoned 任务）' % _n_ab)
+    except Exception as _e_ab:
+        print('  ⚠ abandoned 清理失败: %s' % str(_e_ab)[:100])
     ost.cleanup_stale()
     d = ost._read()
     print('=' * 66)

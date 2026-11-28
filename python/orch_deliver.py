@@ -822,7 +822,25 @@ def main():
     _tid = None
     if _ost:
         try:
-            _tid = _ost.begin('deliver', a.model, a.task, workdir)
+            # ★ 2026-11-29（async 模式的关键一环）：
+            #   有 --reuse-tid 就**接管**父进程登记的那个任务，不再新登记。
+            #
+            #   不加这段的话：父进程 begin() 登记了 T1，子进程又 begin() 登记了 T2
+            #   → 面板上出现两个任务 → T1 永远停在 running（没人 finish 它）。
+            #   实测就是这个现象：任务日志明明 verified_pass，
+            #   但 status 里那条还是 state=running。
+            _reuse = getattr(a, 'reuse_tid', None)
+            if _reuse:
+                _tid = _reuse
+                _ok_r, _msg_r = _ost.set_state(
+                    _tid, 'running',
+                    note_text='async 子进程接管（pid=%d）' % os.getpid())
+                if not _ok_r:
+                    sys.stderr.write(
+                        '[orch_deliver] 提示：接管任务 %s 失败（%s）\n'
+                        % (_tid, _msg_r))
+            else:
+                _tid = _ost.begin('deliver', a.model, a.task, workdir)
         except Exception as _e_tid:
             _tid = None
             # 不静默：这不影响交付，但用户会「看不到任务」，得让他知道原因
