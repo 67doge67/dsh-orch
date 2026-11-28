@@ -612,6 +612,39 @@ async function loadSlots() {
 }
 
 function renderSlots(slots) {
+  // ★ 2026-11-28 加：把「已登记的模型」填进 datalist（府主的需求）
+  //
+  //   数据来源：/api/models 的 data.known = [{provider, model, name}, ...]
+  //   选项 value 用 `provider:model` —— 明确无歧义，splitModel 能直接解析。
+  //   显示文本用 name（人能读的名字），没有就用 provider:model 本身。
+  //
+  //   ★ 为什么只填「known」（已登记的）而不是「builtin 全部 provider」：
+  //     known 是他**真的配制过、真的能用**的模型；
+  //     builtin 只是「这个 provider 支持哪些接口」，不代表他填了 key。
+  //     选项里混进一堆没 key 的模型，选了就报错，反而更糟。
+  async function fillModelOptions() {
+    const dl = document.getElementById('model-options');
+    if (!dl) return;
+    try {
+      const r = await fetch('/api/models');
+      const j = await r.json();
+      const known = (j && j.data && j.data.known) || [];
+      if (!known.length) {
+        dl.innerHTML = '';
+        return;
+      }
+      dl.innerHTML = known.map(m => {
+        const id = (m.provider ? m.provider + ':' : '') + (m.model || '');
+        const label = m.name || id;
+        // value 是真正要保存的字符串；label 是下拉里显示的名字
+        return `<option value="${esc(id)}">${esc(label)}</option>`;
+      }).join('');
+    } catch (e) {
+      // 拿不到就留空 —— input 仍然能手填，不影响使用
+      dl.innerHTML = '';
+    }
+  }
+
   const box = document.getElementById('slots-list');
   const names = Object.keys(slots);
   if (!names.length) { box.innerHTML = '<div class="empty">没有槽位</div>'; return; }
@@ -625,9 +658,20 @@ function renderSlots(slots) {
       </div>
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
         <span style="font-size:12px;color:#8b93a5">现在坐着</span>
+        <!-- ★ 2026-11-28 改（府主的需求）：
+             「把他已经注册的模型变成一个拉表的，而不是他一个个写名字。
+               而是变成选择题那样选选项，根据他自己填的模型来做。」
+
+             用 input + datalist（不是 select）：
+               · 下拉能选（选项 = /api/models 的 known，即他自己登记过的模型）
+               · 同时**仍然能手填**（想临时试一个没登记过的模型时不用先去登记）
+               · 原来的值如果不在列表里，会原样显示，不会丢 -->
         <input data-slot-input="${esc(n)}" value="${esc(s.model || '')}"
+               list="model-options" placeholder="选一个，或直接打字"
+               autocomplete="off"
                style="background:#12151c;border:1px solid #2a2f3a;border-radius:6px;
                       padding:6px 10px;color:#e6e9ef;font:13px monospace;min-width:220px">
+        <datalist id="model-options"></datalist>
         <button class="btn small" data-slot-save="${esc(n)}">换人</button>
         <span data-slot-msg="${esc(n)}" style="font-size:11px;color:#5a6273"></span>
       </div>
@@ -637,6 +681,9 @@ function renderSlots(slots) {
         ${esc(s.note)}</div>` : ''}
     </div>`;
   }).join('');
+
+  // 填下拉选项（不 await —— 它失败也不影响 slots 渲染）
+  fillModelOptions();
 
   box.querySelectorAll('[data-slot-save]').forEach(btn => {
     btn.addEventListener('click', async () => {
