@@ -619,171 +619,201 @@ def audit_status():
 
 
 def exec_tool(name, args, workdir, allowed_cmds):
-    """执行一个工具调用，返回 (结果字符串, 是否出错)"""
+    """执行一个工具调用，返回 (结果字符串, 是否出错)
+
+    2026-11-28 拆过：5 个工具分支（read_file / write_file / list_dir /
+    see_image / run_cmd）各自搬成 _tool_xxx 函数。原来这个函数 168 行，
+    现在只做 dispatch —— 改某个工具时不用在 168 行里找。
+    """
     try:
         if name == 'read_file':
-            p = resolve_workdir_path(workdir, args.get('path', ''))
-            if not os.path.exists(p):
-                return '文件不存在: %s' % args.get('path'), True
-            if os.path.isdir(p):
-                return '这是一个目录，用 list_dir', True
-            lines = io.open(p, encoding='utf-8', errors='replace').read().split('\n')
-            off = int(args.get('offset') or 1) - 1
-            lim = int(args.get('limit') or len(lines))
-            seg = lines[max(0, off): max(0, off) + lim]
-            text = '\n'.join(seg)
-            if len(text) > MAX_READ:
-                text = text[:MAX_READ] + '\n…（已截断，用 offset/limit 读后续）'
-            total = len(lines)
-            head = '[%s 共 %d 行，本次第 %d-%d 行]\n' % (
-                args.get('path'), total, max(1, off + 1), max(1, off + len(seg)))
-            return head + text, False
-
+            return _tool_read_file(args, workdir)
         if name == 'write_file':
-            p = resolve_workdir_path(workdir, args.get('path', ''))
-            os.makedirs(os.path.dirname(p) or workdir, exist_ok=True)
-            content = args.get('content') or ''
-            io.open(p, 'w', encoding='utf-8', newline='').write(content)
-            return '已写入 %s（%d 字符 / %d 行）' % (
-                args.get('path'), len(content), content.count('\n') + 1), False
-
+            return _tool_write_file(args, workdir)
         if name == 'list_dir':
-            p = resolve_workdir_path(workdir, args.get('path') or '.')
-            if not os.path.isdir(p):
-                return '不是目录: %s' % args.get('path'), True
-            items = sorted(os.listdir(p))
-            out = []
-            for it in items[:200]:
-                fp = os.path.join(p, it)
-                if os.path.isdir(fp):
-                    out.append(it + '/')
-                else:
-                    out.append('%s  (%d B)' % (it, os.path.getsize(fp)))
-            return '\n'.join(out) or '(空目录)', False
-
+            return _tool_list_dir(args, workdir)
         if name == 'see_image':
-            # 调 orch_vision.py（走 vision 槽位，默认本地 qwen3-vl）
-            # 为什么不直接发像素给模型：它的上下文是纯文本，
-            # 只能通过「另一个模型写的描述」间接看到图。
-            p_img = resolve_workdir_path(workdir, args.get('path', ''))
-            if not os.path.exists(p_img):
-                return '图片不存在: %s' % args.get('path'), True
-            q = (args.get('question') or '').strip() or '描述这张图里有什么。'
-            try:
-                py = sys.executable
-                vision_script = os.path.join(os.path.dirname(
-                    os.path.abspath(__file__)), 'orch_vision.py')
-                r = subprocess.run(
-                    [py, '-u', vision_script, '--image', p_img,
-                     '--task', q, '--json'],
-                    capture_output=True, timeout=300, env=build_env())
-                raw = (r.stdout or b'').decode('utf-8', 'replace').strip()
-                if not raw:
-                    err = (r.stderr or b'').decode('utf-8', 'replace')[:200]
-                    return '看图失败（没有输出）: %s' % err, True
-                import json as _json
-                try:
-                    d = _json.loads(raw.split('\n')[-1])
-                except Exception:
-                    return raw[:2000], False
-                if d.get('error'):
-                    return '看图失败: %s' % str(d['error'])[:300], True
-                txt = (d.get('text') or '').strip()
-                model_used = d.get('model') or '?'
-                secs = d.get('seconds') or 0
-                audit_write('see_image', {
-                    'path': args.get('path'), 'model': model_used,
-                    'seconds': secs, 'chars': len(txt),
-                })
-                return ('[图 %s，用 %s 看的，%.1f 秒]\n%s'
-                        % (args.get('path'), model_used, secs, txt)), False
-            except subprocess.TimeoutExpired:
-                return '看图超时（300 秒）', True
-            except Exception as e:
-                return '看图出错: %s' % str(e)[:200], True
-
-
+            return _tool_see_image(args, workdir)
         if name == 'run_cmd':
-            cmd = (args.get('cmd') or '').strip()
-            if not cmd:
-                audit_write('run_cmd_refused', {
-                    'cmd': '', 'cwd': workdir, 'reason': 'empty_cmd',
-                })
-                return 'cmd 为空', True
-            # 去掉 .exe 后缀 —— 必须用 endswith 判断，不能用 rstrip！
-            # rstrip('.exe') 是按「字符集合」删：'node' → 'nod'，'core' → 'cor'
-            # （这是原有代码里的老 bug：node 命令一直跑不了，因为 'nod' != 'node'）
-            _first_raw = cmd.split()[0].lower()
-            first = _first_raw[:-4] if _first_raw.endswith('.exe') else _first_raw
-            allow = [x.strip().lower() for x in allowed_cmds if x.strip()]
-            if not any(first == a or first.endswith('\\' + a) or first.endswith('/' + a)
-                       for a in allow):
-                # 被拒绝也是一种执行尝试，必须留痕（原来这里直接 return，审计里看不到）
-                audit_write('run_cmd_refused', {
-                    'cmd': cmd, 'cwd': workdir,
-                    'reason': 'not_in_allowlist',
-                    'allow': allow,
-                })
-                return ('命令不在白名单（允许: %s）。收到了: %s'
-                        % (', '.join(allow), cmd[:80])), True
-
-            # 内联代码检查（白名单过了才查 —— 顺序反了会给「不在白名单」的误导错误）
-            # 诚实定位：这不是安全边界，你仍可以写文件再执行。
-            # 它只做两件事：减少顺手用 -c、让命令更可审查。
-            inline_ok, inline_why = check_inline_code(cmd)
-            if not inline_ok:
-                audit_write('run_cmd_refused', {
-                    'cmd': cmd, 'cwd': workdir,
-                    'reason': 'inline_code',
-                    'detail': inline_why,
-                })
-                return ('拒绝：%s。\n'
-                        '请把代码写到文件里再运行 —— 例如先 write_file 写 xxx.py，'
-                        '再 run_cmd "python xxx.py"。\n'
-                        '（注意：这不是安全边界，你仍可以写任意脚本。'
-                        '这一步只是让命令可审查、减少内联执行。）' % inline_why), True
-            # 审计：跑之前记一条。顺带静态扫一遍「疑似越界的路径」——
-            # 目录快照看不到 workdir 外面，这一条是补那个缺口。
-            _outside = extract_outside_paths(cmd, workdir)
-            audit_write('run_cmd_start', {
-                'cmd': cmd, 'cwd': workdir,
-                'outside_paths': _outside,
-                'outside_warning': (
-                    '命令里出现了 workdir 外的路径（静态抽取，可能不全）'
-                    if _outside else ''
-                ),
-            })
-            # 在 cmd.exe / bash 语义下跑
-            try:
-                # 参数化优先：没元字符就用 argv（防注入），有才走 shell
-                _shelled = []
-
-                def _note_shell(c):
-                    _shelled.append(c)
-
-                rc, _o, _e, _used_shell = run_command(
-                    cmd, workdir, build_env(), 300, on_shell=_note_shell, audit=audit_write)
-                out = (_o + _e).decode('utf-8', errors='replace')
-                # 走 shell 的审计已经在 orch_env.run_command 里记了（kind=run_cmd_uses_shell，
-                # 带 reason 说明是元字符还是拆不开）。这里不再重复记一条。
-            except subprocess.TimeoutExpired:
-                audit_write('run_cmd_timeout', {'cmd': cmd, 'cwd': workdir,
-                                                'timeout': 300})
-                raise
-            if len(out) > MAX_CMD_OUT:
-                out = out[:MAX_CMD_OUT] + '\n…（已截断）'
-            # 审计：跑完记一条（含退出码和输出长度，不存全文免得日志爆掉）
-            audit_write('run_cmd_done', {
-                'cmd': cmd, 'exit': rc, 'out_len': len(out),
-                'out_head': out[:300],
-            })
-            return 'exit=%d\n%s' % (rc, out or '(无输出)'), rc != 0
-
+            return _tool_run_cmd(args, workdir, allowed_cmds)
         return '未知工具: %s' % name, True
     except subprocess.TimeoutExpired:
         return '命令超时（300 秒）', True
     except Exception as e:
         return '%s: %s' % (type(e).__name__, e), True
+
+
+def _tool_read_file(args, workdir):
+    """orch_agent 的一个工具分支（2026-11-28 从 exec_tool 抽出来）"""
+    p = resolve_workdir_path(workdir, args.get('path', ''))
+    if not os.path.exists(p):
+        return '文件不存在: %s' % args.get('path'), True
+    if os.path.isdir(p):
+        return '这是一个目录，用 list_dir', True
+    lines = io.open(p, encoding='utf-8', errors='replace').read().split('\n')
+    off = int(args.get('offset') or 1) - 1
+    lim = int(args.get('limit') or len(lines))
+    seg = lines[max(0, off): max(0, off) + lim]
+    text = '\n'.join(seg)
+    if len(text) > MAX_READ:
+        text = text[:MAX_READ] + '\n…（已截断，用 offset/limit 读后续）'
+    total = len(lines)
+    head = '[%s 共 %d 行，本次第 %d-%d 行]\n' % (
+        args.get('path'), total, max(1, off + 1), max(1, off + len(seg)))
+    return head + text, False
+
+
+
+def _tool_write_file(args, workdir):
+    """orch_agent 的一个工具分支（2026-11-28 从 exec_tool 抽出来）"""
+    p = resolve_workdir_path(workdir, args.get('path', ''))
+    os.makedirs(os.path.dirname(p) or workdir, exist_ok=True)
+    content = args.get('content') or ''
+    io.open(p, 'w', encoding='utf-8', newline='').write(content)
+    return '已写入 %s（%d 字符 / %d 行）' % (
+        args.get('path'), len(content), content.count('\n') + 1), False
+
+
+
+def _tool_list_dir(args, workdir):
+    """orch_agent 的一个工具分支（2026-11-28 从 exec_tool 抽出来）"""
+    p = resolve_workdir_path(workdir, args.get('path') or '.')
+    if not os.path.isdir(p):
+        return '不是目录: %s' % args.get('path'), True
+    items = sorted(os.listdir(p))
+    out = []
+    for it in items[:200]:
+        fp = os.path.join(p, it)
+        if os.path.isdir(fp):
+            out.append(it + '/')
+        else:
+            out.append('%s  (%d B)' % (it, os.path.getsize(fp)))
+    return '\n'.join(out) or '(空目录)', False
+
+
+
+def _tool_see_image(args, workdir):
+    """orch_agent 的一个工具分支（2026-11-28 从 exec_tool 抽出来）"""
+    # 调 orch_vision.py（走 vision 槽位，默认本地 qwen3-vl）
+    # 为什么不直接发像素给模型：它的上下文是纯文本，
+    # 只能通过「另一个模型写的描述」间接看到图。
+    p_img = resolve_workdir_path(workdir, args.get('path', ''))
+    if not os.path.exists(p_img):
+        return '图片不存在: %s' % args.get('path'), True
+    q = (args.get('question') or '').strip() or '描述这张图里有什么。'
+    try:
+        py = sys.executable
+        vision_script = os.path.join(os.path.dirname(
+            os.path.abspath(__file__)), 'orch_vision.py')
+        r = subprocess.run(
+            [py, '-u', vision_script, '--image', p_img,
+             '--task', q, '--json'],
+            capture_output=True, timeout=300, env=build_env())
+        raw = (r.stdout or b'').decode('utf-8', 'replace').strip()
+        if not raw:
+            err = (r.stderr or b'').decode('utf-8', 'replace')[:200]
+            return '看图失败（没有输出）: %s' % err, True
+        import json as _json
+        try:
+            d = _json.loads(raw.split('\n')[-1])
+        except Exception:
+            return raw[:2000], False
+        if d.get('error'):
+            return '看图失败: %s' % str(d['error'])[:300], True
+        txt = (d.get('text') or '').strip()
+        model_used = d.get('model') or '?'
+        secs = d.get('seconds') or 0
+        audit_write('see_image', {
+            'path': args.get('path'), 'model': model_used,
+            'seconds': secs, 'chars': len(txt),
+        })
+        return ('[图 %s，用 %s 看的，%.1f 秒]\n%s'
+                % (args.get('path'), model_used, secs, txt)), False
+    except subprocess.TimeoutExpired:
+        return '看图超时（300 秒）', True
+    except Exception as e:
+        return '看图出错: %s' % str(e)[:200], True
+
+
+
+
+def _tool_run_cmd(args, workdir, allowed_cmds):
+    """orch_agent 的一个工具分支（2026-11-28 从 exec_tool 抽出来）"""
+    cmd = (args.get('cmd') or '').strip()
+    if not cmd:
+        audit_write('run_cmd_refused', {
+            'cmd': '', 'cwd': workdir, 'reason': 'empty_cmd',
+        })
+        return 'cmd 为空', True
+    # 去掉 .exe 后缀 —— 必须用 endswith 判断，不能用 rstrip！
+    # rstrip('.exe') 是按「字符集合」删：'node' → 'nod'，'core' → 'cor'
+    # （这是原有代码里的老 bug：node 命令一直跑不了，因为 'nod' != 'node'）
+    _first_raw = cmd.split()[0].lower()
+    first = _first_raw[:-4] if _first_raw.endswith('.exe') else _first_raw
+    allow = [x.strip().lower() for x in allowed_cmds if x.strip()]
+    if not any(first == a or first.endswith('\\' + a) or first.endswith('/' + a)
+               for a in allow):
+        # 被拒绝也是一种执行尝试，必须留痕（原来这里直接 return，审计里看不到）
+        audit_write('run_cmd_refused', {
+            'cmd': cmd, 'cwd': workdir,
+            'reason': 'not_in_allowlist',
+            'allow': allow,
+        })
+        return ('命令不在白名单（允许: %s）。收到了: %s'
+                % (', '.join(allow), cmd[:80])), True
+
+    # 内联代码检查（白名单过了才查 —— 顺序反了会给「不在白名单」的误导错误）
+    # 诚实定位：这不是安全边界，你仍可以写文件再执行。
+    # 它只做两件事：减少顺手用 -c、让命令更可审查。
+    inline_ok, inline_why = check_inline_code(cmd)
+    if not inline_ok:
+        audit_write('run_cmd_refused', {
+            'cmd': cmd, 'cwd': workdir,
+            'reason': 'inline_code',
+            'detail': inline_why,
+        })
+        return ('拒绝：%s。\n'
+                '请把代码写到文件里再运行 —— 例如先 write_file 写 xxx.py，'
+                '再 run_cmd "python xxx.py"。\n'
+                '（注意：这不是安全边界，你仍可以写任意脚本。'
+                '这一步只是让命令可审查、减少内联执行。）' % inline_why), True
+    # 审计：跑之前记一条。顺带静态扫一遍「疑似越界的路径」——
+    # 目录快照看不到 workdir 外面，这一条是补那个缺口。
+    _outside = extract_outside_paths(cmd, workdir)
+    audit_write('run_cmd_start', {
+        'cmd': cmd, 'cwd': workdir,
+        'outside_paths': _outside,
+        'outside_warning': (
+            '命令里出现了 workdir 外的路径（静态抽取，可能不全）'
+            if _outside else ''
+        ),
+    })
+    # 在 cmd.exe / bash 语义下跑
+    try:
+        # 参数化优先：没元字符就用 argv（防注入），有才走 shell
+        _shelled = []
+
+        def _note_shell(c):
+            _shelled.append(c)
+
+        rc, _o, _e, _used_shell = run_command(
+            cmd, workdir, build_env(), 300, on_shell=_note_shell, audit=audit_write)
+        out = (_o + _e).decode('utf-8', errors='replace')
+        # 走 shell 的审计已经在 orch_env.run_command 里记了（kind=run_cmd_uses_shell，
+        # 带 reason 说明是元字符还是拆不开）。这里不再重复记一条。
+    except subprocess.TimeoutExpired:
+        audit_write('run_cmd_timeout', {'cmd': cmd, 'cwd': workdir,
+                                        'timeout': 300})
+        raise
+    if len(out) > MAX_CMD_OUT:
+        out = out[:MAX_CMD_OUT] + '\n…（已截断）'
+    # 审计：跑完记一条（含退出码和输出长度，不存全文免得日志爆掉）
+    audit_write('run_cmd_done', {
+        'cmd': cmd, 'exit': rc, 'out_len': len(out),
+        'out_head': out[:300],
+    })
+    return 'exit=%d\n%s' % (rc, out or '(无输出)'), rc != 0
+
 
 
 
