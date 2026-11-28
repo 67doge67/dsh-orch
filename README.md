@@ -8,7 +8,7 @@
 orch_deliver(task, verify)
       │
       ├─ ① 派活      选模型 → 把任务发给它（GPT / Claude / DeepSeek 都行）
-      ├─ ② 验收      在 workdir **外**跑你指定的验收命令
+      ├─ ② 验收      在 workdir 外跑你指定的验收命令
       ├─ ③ 判定      三态：verified_pass / verified_fail / unverified
       ├─ ④ 重试      fail 时换模型再来一次（可选）
       └─ ⑤ 评审      要的话再起一个会话看产物对不对（可选）
@@ -69,7 +69,7 @@ python orch_makecheck.py file --out D:/checks/v.py --target answer.txt \
 # 产物是 JSON（检查合法 + 必需键）
 python orch_makecheck.py json --out D:/checks/v.py --target out.json --keys "id,name"
 
-# 有测试（**最硬的模板**：能挡住三种坏产物）
+# 有测试（最硬的模板：能挡住三种坏产物）
 python orch_makecheck.py pytest --out D:/checks/v.py --artifact D:/work/out
 
 # 只查命令退出码（最松，能不用就别用）
@@ -86,7 +86,7 @@ python orch_makecheck.py exit0 --out D:/checks/v.py --cmd "python build.py"
 ── 这个模板能挡住什么 ──
   ✓ empty
   ✓ fake
-  ✓ truncate —— **只要你的测试写对了**
+  ✓ truncate —— 只要你的测试写对了
   ✗ 测试本身没覆盖到的行为
   原因：能力上限 = 你测试的质量。
 
@@ -151,7 +151,7 @@ python orch_live.py        # 四层检查：装没装对 / 代码能不能跑 / 
 
 ```
 orch_deliver / orch_chain / orch_agent ...  0 = 跑完了，非 0 = 真出错
-orch_route                                   0 = 有推荐，**1 = 没有推荐（不是错误）**
+orch_route                                   0 = 有推荐，1 = 没有推荐（不是错误）
 ```
 
 `orch_route` 是个例外：它返回 1 表示「按你现在的配置，没有合适的推荐」——
@@ -173,10 +173,10 @@ orch_route                                   0 = 有推荐，**1 = 没有推荐�
 
 ```
 maxAttempts = 1  →  只跑一次，失败就失败
-maxAttempts = 2  →  默认。第一次失败后，**如果配了 fallbackModel**，换它再跑一次
+maxAttempts = 2  →  默认。第一次失败后，如果配了 fallbackModel，换它再跑一次
 maxAttempts = 5  →  最多 5 轮
                     · 配了 fallbackModel → 第 2 轮起都用 fallback 那个模型
-                    · **没配 fallbackModel** → **同一个模型重跑 4 次**
+                    · 没配 fallbackModel → 同一个模型重跑 4 次
                       （这通常没用 —— 同一个模型同一个提示词，大概率还是错）
 ```
 
@@ -239,7 +239,7 @@ python orch_verify_selfcheck.py \
 
 ```
 ✓ empty      验收器变红（正确）
-★ fake       ★ 验收器**仍然绿** —— 你的尺子挡不住这种错
+★ fake       ★ 验收器仍然绿 —— 你的尺子挡不住这种错
 ```
 
 ★ **这一条也是外部评审提的，原话：**
@@ -1386,7 +1386,7 @@ lib/
 
 ```
 python/
-  orch_env.py      ~330 行  **所有脚本共享的底层**（见下）
+  orch_env.py      ~330 行  所有脚本共享的底层（见下）
   orch_verify.py   ~860 行  验收器的一切（隔离/快照/防篡改/三态）
   orch_deliver.py  ~930 行  派活 + 升级 + 主流程（原 1715 行）
   orch_agent.py   ~1250 行  agent 循环（1170 行时 exec_tool 拆成 5 个函数）
@@ -1430,7 +1430,7 @@ python orch_livecheck.py
 ```
 PASS     配置组合成功，没报错
 FAIL     插件没被 DSH 接受 / 配置里有错误
-UNKNOWN  找不到 node / 找不到 DSH / 超时（**不算通过**）
+UNKNOWN  找不到 node / 找不到 DSH / 超时（不算通过）
 ```
 
 **为什么用 `--dump-config`**：输出是 DSH 自己生成的，不是我们代码里的常量。

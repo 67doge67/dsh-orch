@@ -295,6 +295,46 @@ def check():
         pass
 
 
+    # ---- 代码块里不能有 Markdown 语法（2026-11-28 加）----
+    #
+    # 为什么加：我在流水线图（``` 围起来的代码块）里写了
+    #   `在 workdir **外**跑你指定的验收命令`
+    # 以为会渲染成粗体，实际 GitHub 上**原样显示成星号** ——
+    # 因为代码块里的 Markdown 语法不解析。府主截图指出来的。
+    #
+    # 判据：代码块里出现成对的 **x** 或 [t](u) → 报出来。
+    # （单独出现的 ** 不报 —— 可能是真代码，比如 **kwargs）
+    try:
+        _in_code = False
+        _bad_md = []
+        _readme_path = os.path.join(os.path.dirname(
+            os.path.dirname(os.path.abspath(__file__))), "README.md")
+        _readme_text = io.open(_readme_path, encoding="utf-8",
+                               errors="replace").read()
+        for _i, _l in enumerate(_readme_text.split(chr(10)), 1):
+            if _l.strip().startswith("```"):
+                _in_code = not _in_code
+                continue
+            if not _in_code:
+                continue
+            if re.search(r"\*\*[^*\n]+?\*\*", _l):
+                _bad_md.append("L%d 粗体: %s" % (_i, _l.strip()[:36]))
+            elif re.search(r"\[[^\]\n]+\]\([^)\n]+\)", _l):
+                _bad_md.append("L%d 链接: %s" % (_i, _l.strip()[:36]))
+        add("代码块里没有 Markdown 语法（会原样显示成星号）",
+            not _bad_md,
+            "; ".join(_bad_md[:3]) if _bad_md else "干净",
+            "把代码块里的 **x** 去掉（代码块不解析 Markdown）")
+    except Exception as _e:
+        # ★ 2026-11-28 教训：这里原来是 `pass`，
+        #   于是「检查自己崩了」被当成「检查通过了」——
+        #   而实际原因是这个文件顶部根本没 import re（NameError）。
+        #   以后这类地方一律**报出来**，不要静默。
+        add("代码块里没有 Markdown 语法（会原样显示成星号）", False,
+            "检查自己崩了：%s: %s" % (type(_e).__name__, str(_e)[:80]),
+            "修这个检查本身，别让它静默失败")
+
+
 def main():
     as_json = '--json' in sys.argv
     try:
