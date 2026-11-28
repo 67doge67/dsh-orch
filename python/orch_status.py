@@ -606,6 +606,48 @@ def finish(tid, status, tokens_in=None, tokens_out=None, note_text=''):
     if not t:
         return False
     t['status'] = status
+    # ★★ 2026-11-29 修（府主报的「任务过一会又冒出来」）：
+    #
+    #   原来这里**只改 status，不改 state** ——
+    #   于是任务被移进 finished_recent 时，state 还是 begin() 时写的 'running'。
+    #   面板画卡片时优先看 state → 一个**早就结束**的任务显示成「运行中」，
+    #   看起来就是「过一会又冒出来一个」。
+    #
+    #   实测：finished_recent 里 22 条全是 state='running'、conclusion=None。
+    #
+    #   现在按 status 推出终态。注意 pass/fail/unverified **都**是 completed ——
+    #   它们表示「跑完了，验收有结论」，区别在 conclusion 不在 state。
+    #   'cancelled' / 'stale' 各自对应自己的终态。
+    _STATUS_TO_STATE = {
+        'pass': 'completed',
+        'fail': 'completed',
+        'unverified': 'completed',
+        'error': 'failed',
+        'cancelled': 'cancelled',
+        'stale': 'abandoned',
+    }
+    if status in _STATUS_TO_STATE:
+        t['state'] = _STATUS_TO_STATE[status]
+        # ★ 2026-11-29：conclusion 也要有值，否则面板显示「未验证」但
+        #   status 是 pass，两处对不上（同一个坑的另一半）。
+        #
+        #   ★ 只在**为空**时才推 —— 因为 orch_deliver 走的是
+        #     set_state(completed, conclusion='verified_pass') 再 finish()，
+        #     那时 conclusion 已经是真值了，不能被这里覆盖。
+        if not t.get('conclusion'):
+            t['conclusion'] = {
+                'pass': 'verified_pass',
+                'fail': 'verified_fail',
+                'unverified': 'unverified',
+                'error': 'unverified',
+                'cancelled': 'unverified',
+                'stale': 'unverified',
+            }.get(status)
+    else:
+        # 未知 status —— 不猜，但要说一声（不能静默留 running）
+        sys.stderr.write(
+            '[orch_status] finish() 收到未知 status=%r，state 保持原值 %r\n'
+            % (status, t.get('state')))
     t['ended'] = _now()
     if tokens_in is not None:
         t['tokens']['in'] = tokens_in
