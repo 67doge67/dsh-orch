@@ -492,6 +492,56 @@ class Handler(BaseHTTPRequestHandler):
                         return
                 self._json({'ok': ok, 'msg': msg})
                 return
+            if self.path.startswith('/api/status/cancel'):
+                # ★ 2026-11-28 加（府主：「能停」那条）
+                #
+                # 请求停止一个正在跑的任务。分两步：
+                #   ① 写标记文件（这是**信号**，agent 靠它停）
+                #   ② 在 orch-status.json 标 cancel_requested（这是**展示**）
+                #
+                # ★ 注意：这里**不**把任务改成最终状态 ——
+                #   「请求了」不等于「真的停了」（SOL 特别强调过）。
+                #   任务真正停下时，agent 会写 stop_reason=cancelled，
+                #   那时才由 orch_deliver 调用 finish()。
+                import orch_status as _st_c
+                _cid = str(data.get('id') or '').strip()
+
+                if not _cid:
+                    self._json({'ok': False, 'msg': '缺少 id'}, 400)
+                    return
+                # 校验格式：任务 id 是 12 位小写 hex（uuid4().hex[:12]）
+                import re as _re_c
+                if not _re_c.fullmatch(r'[0-9a-f]{12}', _cid):
+                    self._json({'ok': False,
+                                'msg': 'id 格式不对（要 12 位小写 hex）'}, 400)
+                    return
+
+                # 任务存在吗（不在跑就不接受 —— 免得给已经结束的任务留个标记）
+                _d = _st_c._read()
+                _running = (_d.get('tasks') or {})
+                if _cid not in _running:
+                    self._json({'ok': False,
+                                'msg': '这个任务不在跑（可能已经结束）'}, 404)
+                    return
+
+                try:
+                    _first = _st_c.request_cancel(_cid)
+                except Exception as _e:
+                    # 写标记失败必须让前端知道 —— 不能显示「已请求停止」而实际没写
+                    self._json({'ok': False,
+                                'msg': '写取消标记失败：%s' % str(_e)[:120]}, 500)
+                    return
+
+                _st_c.mark_cancel_requested(_cid)
+
+                self._json({
+                    'ok': True,
+                    'id': _cid,
+                    'first': bool(_first),
+                    'msg': ('已请求停止，等它跑完当前这一步就会停'
+                            if _first else '之前已经请求过了，还在等它收尾'),
+                })
+                return
             if self.path.startswith('/api/config/set'):
                 # ★ 2026-11-28 加（府主：「给我们的面板专门加一个设置页呗」）
                 #

@@ -267,6 +267,31 @@ def is_cancelled(tid):
     return os.path.exists(os.path.join(CANCEL_DIR, str(tid)))
 
 
+def mark_cancel_requested(tid):
+    """在 orch-status.json 的该任务上标 cancel_requested=True（**只用于展示**）。
+
+    ★ 这个函数和 request_cancel 的区别（别混）：
+
+        request_cancel(tid)          → 写**标记文件** → 这是**信号**，
+                                        agent 靠它决定要不要停
+        mark_cancel_requested(tid)   → 写**状态文件** → 这是**展示**，
+                                        让人在面板上看到「已经请求停止了」
+
+      SOL 评估时特别强调过：不要用 orch-status.json 传取消信号
+      （多进程读-改-写会互相覆盖）。但用来展示是没问题的。
+    """
+    if not tid:
+        return False
+    d = _read()
+    t = (d.get('tasks') or {}).get(str(tid))
+    if not isinstance(t, dict):
+        return False        # 任务不在跑（可能刚结束）—— 不算错
+    t['cancel_requested'] = True
+    t['cancel_requested_at'] = _now()
+    _write(d)
+    return True
+
+
 def clear_cancel(tid):
     """清掉取消标记（任务结束后调用，避免文件堆积）。
 
