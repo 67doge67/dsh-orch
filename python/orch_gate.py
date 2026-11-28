@@ -32,6 +32,7 @@ import subprocess
 import sys
 import time
 
+from orch_env import build_env
 HERE = os.path.dirname(os.path.abspath(__file__))
 try:
     import orch_config as _cfg
@@ -310,11 +311,9 @@ def call_gatekeeper(artifact_text, purpose, model=None,
     if 'fable' in (prov + mdl).lower():
         argv += ['--temperature', '1']
 
-    env = os.environ.copy()
-    env['PYTHONIOENCODING'] = 'utf-8'
-    env['PYTHONUTF8'] = '1'
-    for k in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
-        env.pop(k, None)
+    # 2026-11-28 改：和 orch_env.build_env 统一（原来这是第 9/10/11 份复制）
+    # need_path=False —— 这几处只调 llm_chat.py，不需要编译器目录
+    env = build_env(need_path=False)
 
     t0 = time.time()
     try:

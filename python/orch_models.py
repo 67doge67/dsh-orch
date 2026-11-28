@@ -28,6 +28,7 @@ import shutil
 import sys
 import time
 
+from orch_env import build_env
 HOME = os.path.expanduser('~')
 try:
     import orch_config as _cfg0
@@ -582,11 +583,9 @@ def test_model(desc, model_id, timeout=150):
     if is_custom and args.get('base'):
         argv += ['--base', args['base']]
 
-    env = os.environ.copy()
-    env['PYTHONIOENCODING'] = 'utf-8'
-    env['PYTHONUTF8'] = '1'
-    for k in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
-        env.pop(k, None)
+    # 2026-11-28 改：和 orch_env.build_env 统一（原来这是第 9/10/11 份复制）
+    # need_path=False —— 这几处只调 llm_chat.py，不需要编译器目录
+    env = build_env(need_path=False)
 
     try:
         p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
