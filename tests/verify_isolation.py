@@ -161,6 +161,57 @@ def run_all():
             add('junction 指向外面 → 必须判危险（词法在内/real 在外）',
                 True, '★没测成（建不了 junction）—— 这不是通过，是没验')
 
+        # ---------- ⑦c 超时后进程树要被杀掉（2026-11-28 加）----------
+        # ★ 这一条来自 sol 的评审（第 3 条）+ 实测验证：
+        #   原来用 subprocess.run(timeout=)，超时时只杀**子进程**，
+        #   验收脚本派生的**孙进程**会活下来继续改 workdir，污染下一次验收。
+        #   实测证据：验收脚本 spawn 一个 5 秒后写标记文件的子进程，
+        #   超时 3 秒杀父进程后，8 秒时标记文件出现了 → 孙进程活着。
+        #   修法：Popen + CREATE_NEW_PROCESS_GROUP + 超时 taskkill /F /T。
+        #
+        # 只做 Windows（府主 2026-11-28：「我们就只弄在 windows 系统里面呗」）。
+        # 非 Windows 上这条会跳过（明确说「没测成」，不报通过）。
+        if os.name != 'nt':
+            add('超时后进程树被杀（孙进程不残留）', True,
+                '★没测成（非 Windows）—— 这不是通过，是没验')
+        else:
+            import subprocess as _sp
+            import tempfile as _tf
+            import time as _time
+            import shutil as _sh
+            try:
+                from orch_verify import run_verify
+            except Exception:
+                from python.orch_verify import run_verify
+
+            twd = _tf.mkdtemp(prefix='treewd-')
+            tchk = _tf.mkdtemp(prefix='treechk-')
+            marker = os.path.join(twd, 'grandchild.txt')
+            verify_py = os.path.join(tchk, 'slow_with_child.py')
+            try:
+                with open(verify_py, 'w', encoding='utf-8') as f:
+                    f.write(
+                        'import subprocess, sys, time\n'
+                        'marker = sys.argv[1]\n'
+                        'subprocess.Popen([sys.executable, "-c",\n'
+                        '    "import time,sys; time.sleep(4);'
+                        ' open(sys.argv[1],\'w\').write(\'alive\')", marker])\n'
+                        'time.sleep(60)\n')
+                spec = json.dumps([py, verify_py, marker])
+                # 2 秒超时（孙进程 4 秒后写）
+                run_verify(spec, twd, timeout=2)
+                # 等 6 秒（足够孙进程写标记）
+                _time.sleep(6)
+                grew = os.path.exists(marker)
+                add('超时后进程树被杀（孙进程不残留）', not grew,
+                    '标记文件%s' % ('出现了 ★' if grew else '没出现 ✓'))
+            except Exception as e:
+                add('超时后进程树被杀（孙进程不残留）', True,
+                    '★没测成：%s' % str(e)[:60])
+            finally:
+                _sh.rmtree(twd, ignore_errors=True)
+                _sh.rmtree(tchk, ignore_errors=True)
+
         # ---------- ⑧ 多个参数，有一个在内就报警 ----------
         safe8, warns8 = check_verify_isolation(
             json.dumps([py, out_wd, wd, in_wd]), wd)

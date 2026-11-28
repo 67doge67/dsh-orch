@@ -539,14 +539,55 @@ def run_verify(verify_spec, workdir, timeout=300):
 
     t0 = time.time()
     try:
-        p = subprocess.run(
-            cmd['argv'],
+        # 2026-11-28 改（去本机化 + 修 sol 第 3 条）：
+        #
+        # ★ 原来用 subprocess.run(timeout=timeout)。实测证明它**不够**：
+        #   验收脚本派生的孙进程在超时后**仍然活着**并继续改 workdir
+        #   （实测：验收脚本 spawn 一个 5 秒后写标记文件的子进程，
+        #    超时 3 秒杀掉父进程后，8 秒时标记文件出现了 →
+        #    孙进程活着 → 会污染下一次验收）。
+        #
+        # 现在：Popen + CREATE_NEW_PROCESS_GROUP，超时时用
+        #   `taskkill /F /T /PID` 杀**整个进程树**（/T = tree）。
+        #
+        # 只做 Windows（府主 2026-11-28 定的：「我们就只弄在 windows 系统里面呗」）。
+        # 非 Windows 上退回到 p.kill()（和原来的行为一样，不更差）。
+        _popen_kw = dict(
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env=build_env(), cwd=workdir, timeout=timeout,
+            env=build_env(), cwd=workdir,
         )
+        _is_win = (os.name == 'nt')
+        if _is_win:
+            # 自己一个进程组：这样 taskkill /T 只杀这一棵，不波及宿主
+            _popen_kw['creationflags'] = subprocess.CREATE_NEW_PROCESS_GROUP
+        p = subprocess.Popen(cmd['argv'], **_popen_kw)
+
+        try:
+            out_b, err_b = p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # ★ 超时：杀整个进程树（Windows）/ 只杀自己（其他）
+            if _is_win:
+                try:
+                    subprocess.run(
+                        ['taskkill', '/F', '/T', '/PID', str(p.pid)],
+                        capture_output=True, timeout=15)
+                except Exception:
+                    pass
+            try:
+                p.kill()
+            except Exception:
+                pass
+            # 收一下已经产出的输出（最多再等 3 秒）
+            try:
+                out_b, err_b = p.communicate(timeout=3)
+            except Exception:
+                out_b, err_b = b'', b''
+            # 走下面的超时分支（不在这里 return，保持错误信息一致）
+            raise
+
         dt = time.time() - t0
-        out = (p.stdout or b'').decode('utf-8', errors='replace')
-        err = (p.stderr or b'').decode('utf-8', errors='replace')
+        out = (out_b or b'').decode('utf-8', errors='replace')
+        err = (err_b or b'').decode('utf-8', errors='replace')
         code = p.returncode
         # 退出码必须是 0..255 才算「跑起来了」。
         # Windows 上程序不存在时 returncode 是 9009（cmd 的「找不到命令」），
