@@ -61,6 +61,35 @@ orch_deliver(task, verify)
 （这一条是外部评审点出来的，原话：
  「整套价值压在『用户自己写的验收脚本』上。验收器写成 exit 0，它照样报 verified_pass。」）
 
+### `orch_review` 的两种迭代模式（`--self`，默认关闭）
+
+`orch_review` 是「A 写 → 审 → A 改」的循环。**「审」有两种做法：**
+
+| | 默认（关） | `--self`（开） |
+|---|---|---|
+| **谁判断** | **另一个模型 B** | **测试命令（机器）** |
+| **A 看到什么** | `[high] L3 → 少了边界检查 → 应该 if not x: return` | `FAILED test_empty: IndexError: list index out of range` |
+| **信息性质** | **另一个模型的判断**（可能对也可能偏） | **机器判定的事实**（没什么可争的） |
+| **成本** | 每轮多一次模型调用 | 省掉那次调用，但**可能多跑几轮** |
+
+```bash
+# 默认：叫评审员
+python python/review_loop.py --task "..." --a mfopenai:gpt-6.1-sol --b mfclaude:claude-opus-5-5
+
+# 自我迭代：只把测试输出交给 A 自己判断
+python python/review_loop.py --task "..." --a mfopenai:gpt-6.1-sol --self
+```
+
+**在面板里也能开**（「自我迭代」开关，写进 `orch-config.json` 的 `defaults.reviewSelf`）。
+
+**⚠ 默认关闭，需要时才开。三个风险：**
+1. **测试输出模糊时它会改错地方**（`FAILED test_edge_case` —— 它不知道是 `[]` 还是 `None`）
+2. **没有第二视角，错了会一直错**（越改越偏）
+3. 省一次调用，但轮数可能翻倍
+
+**什么时候值得开：** 验收输出**具体到能直接定位**（断言 diff、异常堆栈、行号）的时候。
+**什么时候别开：** 输出是「测试没过」这种笼统描述的时候 —— 那时第二双眼睛更重要。
+
 ### 那怎么验你自己的尺子？`orch_verify_selfcheck.py`
 
 **不用靠自觉。有一种机械办法：对**你的验收命令**做突变测试。**

@@ -1,0 +1,1 @@
+[{"role": "user", "content": "任务：在 workdir 里写 total.py，提供 total(nums)：返回列表所有数的和；空列表返回 0。\n\n请给出完整可运行的 total.py（第一行就开始，不要寒暄）。"}]
