@@ -100,7 +100,8 @@ def register_task(test_module, lab, skip_if_unknown=False):
         _tn = _tn[:-3]
     _cands = [
         os.path.join(lab, _tn + '.py'),
-        os.path.join(lab, _tn.replace('.', os.sep) + '.py'),
+        # 2026-11-28 修：下面这行原来写了两遍（一字不差），
+        # 等于同一个路径 os.path.exists 两次，白跑一次 IO。
         os.path.join(lab, _tn.replace('.', os.sep) + '.py'),
     ]
     _tp = None
