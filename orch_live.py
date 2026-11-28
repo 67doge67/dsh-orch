@@ -52,14 +52,35 @@ INDEX_JS = os.path.join(HERE, 'lib', 'index.js')
 #
 # 所以：这里动态数，不硬编码。
 def count_expected_tools():
-    """从 lib/index.js 数出工具数。"""
+    """从 lib/ 下所有 js 文件数出工具数。
+
+    2026-11-28 改：原来只扫 lib/index.js。拆出 lib/tools/check.js 之后，
+    orch_check / orch_pipeline 的定义搬走了，只扫 index.js 会数成 9 个，
+    而实际注册 11 个 → 这条检查就误报「期望 9 实际 11」。
+
+    ★ 这仍然是「源码自洽」检查，不是「工具能用」的证据。
+      真相只有一个来源：真起 DSH（orch_livecheck.py）。
+    """
+    libdir = os.path.join(HERE, 'lib')
+    names = set()
+    check_names = set()
     try:
-        js = io.open(INDEX_JS, encoding='utf-8').read()
+        for root, dirs, files in os.walk(libdir):
+            dirs[:] = [d for d in dirs if d != 'node_modules']
+            for f in files:
+                if not f.endswith('.js'):
+                    continue
+                try:
+                    t = io.open(os.path.join(root, f), encoding='utf-8',
+                                errors='ignore').read()
+                except Exception:
+                    continue
+                names |= set(re.findall(r"name:\s*'(orch_\w+)'", t))
+                check_names |= set(re.findall(
+                    r"makeCheckTool\(\s*'(orch_\w+)'", t))
     except Exception:
         return 0
-    n1 = set(re.findall(r"name:\s*'(orch_\w+)'", js))
-    n2 = set(re.findall(r"makeCheckTool\(\s*'(orch_\w+)'", js))
-    return len(n1 | n2)
+    return len(names | check_names)
 
 
 EXPECTED_TOOLS = count_expected_tools()

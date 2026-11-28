@@ -124,6 +124,46 @@ def check_files():
 # ============================================================
 # 2. 工具清单三处一致
 # ============================================================
+
+
+# ============================================================
+# 扫整个 lib/ 目录里的工具名（2026-11-28，拆文件之后）
+# ============================================================
+def collect_tools_from_lib():
+    """从 lib/ 下**所有** js 文件里收集工具名。
+
+    为什么改（2026-11-28）：
+        原来是只扫 lib/index.js 一个文件。拆出 tools/check.js 之后，
+        check / pipeline 两个工具的定义搬走了，正则就扫不到了 ——
+        体检立刻报「源码里少了两三个工具」（实际一个没少，只是定义搬了地方）。
+
+    ★ 这仍然只是「源码自洽」检查，不是「工具能用」的证据。
+      后者只有 orch_livecheck.py（真起 DSH）能给。
+      评估说得对：「工具列表的唯一真相是 DSH 运行时，不是源码。」
+      所以这条的描述里一直写着「⚠ 只证明源码自洽」。
+    """
+    libdir = os.path.join(HERE, 'lib')
+    names = set()
+    check_names = set()
+    try:
+        for root, dirs, files in os.walk(libdir):
+            dirs[:] = [d for d in dirs if d != 'node_modules']
+            for f in files:
+                if not f.endswith('.js'):
+                    continue
+                try:
+                    t = io.open(os.path.join(root, f), encoding='utf-8',
+                                errors='ignore').read()
+                except Exception:
+                    continue
+                names |= set(re.findall(r"name:\s*'(orch_\w+)'", t))
+                check_names |= set(re.findall(
+                    r"makeCheckTool\(\s*'(orch_\w+)'", t))
+    except Exception:
+        pass
+    return names, check_names
+
+
 def check_tools():
     cat = '工具一致性'
 
@@ -131,9 +171,8 @@ def check_tools():
         add(cat, '读 index.js', False, '文件不存在')
         return
 
-    js = io.open(INDEX_JS, encoding='utf-8').read()
-    n1 = set(re.findall(r"name:\s*'(orch_\w+)'", js))
-    n2 = set(re.findall(r"makeCheckTool\(\s*'(orch_\w+)'", js))
+    # 2026-11-28 改：扫整个 lib/（拆出 tools/ 之后，只扫 index.js 会漏）
+    n1, n2 = collect_tools_from_lib()
     tools_js = n1 | n2
 
     # 2026-11-28 改（评测 ②）：
@@ -599,9 +638,8 @@ def check_tool_count_docs():
     if not os.path.exists(INDEX_JS):
         add(cat, '能读 index.js', False)
         return
-    js = io.open(INDEX_JS, encoding='utf-8').read()
-    n1 = set(re.findall(r"name:\s*'(orch_\w+)'", js))
-    n2 = set(re.findall(r"makeCheckTool\(\s*'(orch_\w+)'", js))
+    # 2026-11-28 改：同样改成扫整个 lib/（拆出 tools/ 之后只扫 index.js 会漏）
+    n1, n2 = collect_tools_from_lib()
     actual = len(n1 | n2)
 
  # orch_agent 的子工具数
