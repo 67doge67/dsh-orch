@@ -81,6 +81,22 @@ except Exception:
 HERE = os.path.dirname(os.path.abspath(__file__))
 PANEL = os.path.join(HERE, 'python', 'orch_panel.py')
 
+def _which_node():
+    """找 node 可执行文件。找不到返回 None（检查会跳过，不误报）。"""
+    import shutil as _sh
+    n = _sh.which('node')
+    if n:
+        return n
+    # 常见的 DSH 自带 node
+    for cand in (
+        os.path.expanduser(
+            '~/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/node/bin/node.exe'),
+    ):
+        if os.path.exists(cand):
+            return cand
+    return None
+
+
 results = []
 
 # ★ 2026-11-28：--json 模式下必须**一个字节都不多打**，
@@ -304,6 +320,67 @@ def check_http():
                 '有页签没内容，点了会是一片空白')
         except Exception as e:
             add('页签结构完整', False, '读首页失败：%s' % str(e)[:80])
+
+        # ---- ★ 面板 JS 语法检查（2026-11-29 加，一次真实事故）----
+        #
+        # 为什么加（这是今天最严重的一次「看起来没事」）：
+        #   我给「设置」页加「允许异步派活」开关时，help 文本写了：
+        #       help: '开 = ...（派完立刻返回 job_id，'
+        #             '任务在后台跑）。关着更安全：...'
+        #   那是 **Python 的隐式字符串拼接** —— 在 JS 里不成立。
+        #   生成出来的 JS 变成两个相邻的字符串字面量 → SyntaxError。
+        #
+        #   后果：**整个 script 块不执行** → 所有事件监听器都没绑上
+        #        → 面板上**所有按钮都点不了**（府主：「卡bug了，所有按钮都点不了了」）
+        #   而 HTTP 全通、API 全对、页签结构检查也过 ——
+        #   **只有真在浏览器里点一下才发现。**
+        #
+        # 这条检查：把 <script> 里的 JS 提出来，用 node --check 验语法。
+        # 有 node 才能查（没有就跳过，不误报）。
+        try:
+            import re as _re_js
+            import subprocess as _sp_js
+            import tempfile as _tf_js
+            _scripts = _re_js.findall(
+                r'<script[^>]*>(.*?)</script>', _html, _re_js.S)
+            _node = _which_node()
+            if not _node:
+                add('面板 JS 语法（node --check）', True,
+                    '跳过：找不到 node（不算通过，但也不误报）')
+            else:
+                _js_errs = []
+                for _i, _s in enumerate(_scripts):
+                    if not _s.strip():
+                        continue
+                    _tmp = _tf_js.mkstemp(suffix='.js')[1]
+                    try:
+                        io.open(_tmp, 'w', encoding='utf-8').write(_s)
+                        _r = _sp_js.run([_node, '--check', _tmp],
+                                        capture_output=True, timeout=60)
+                        if _r.returncode != 0:
+                            _e = ((_r.stdout or b'') + (_r.stderr or b'')
+                                  ).decode('utf-8', 'replace')
+                            # 只取「SyntaxError 那行 + 位置」
+                            _keep = [x.strip() for x in _e.split('\n')
+                                     if 'SyntaxError' in x or x.strip().startswith('^')]
+                            _js_errs.append('script[%d]: %s'
+                                            % (_i, (_keep[0] if _keep
+                                                    else _e[:80])))
+                    finally:
+                        try:
+                            os.remove(_tmp)
+                        except Exception:
+                            pass
+                add('面板 JS 语法（node --check）', not _js_errs,
+                    '; '.join(_js_errs[:2]) if _js_errs else
+                    '%d 个 script 块都 OK' % len(_scripts),
+                    'JS 语法错会让**整个 script 不执行** → 所有按钮都点不了。'
+                    '常见原因：在 JS 里写了 Python 式的隐式字符串拼接'
+                    '（两个相邻的字符串字面量）')
+        except Exception as _e:
+            add('面板 JS 语法（node --check）', False,
+                '检查自己崩了：%s: %s' % (type(_e).__name__, str(_e)[:80]),
+                '修这个检查本身，别让它静默失败')
 
         base = 'http://127.0.0.1:%d' % port
         # 拿 token
