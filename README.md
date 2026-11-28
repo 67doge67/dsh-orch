@@ -134,6 +134,33 @@ python llm_chat.py --provider deepseek --model deepseek-chat \
 **要支持别的协议**，就在 `~/.dsh/tools/llm_chat.py` 放一个你自己的 ——
 它的优先级高于自带的那个。
 
+**还要配一件事：`providerAliases`（不然只写模型名会不知道怎么送）**
+
+只写模型名（`gpt-6.1-sol`）而不写 `provider:` 前缀时，插件要能判出它属于哪家。
+这个映射**不预设**（provider 名各机器不同，尤其中转站）—— 你在
+`~/.dsh/orch-config.json` 里填一次：
+
+```json
+{
+  "providerAliases": {
+    "gpt": "mfopenai",
+    "claude": "mfclaude",
+    "default": "mfopenai"
+  }
+}
+```
+
+| 键 | 什么时候用 |
+|---|---|
+| `gpt` | 模型名以 `gpt` 开头（也用于 `opus` / `fable` 之外的兜底判断） |
+| `claude` | 以 `claude` / `opus` / `fable` 开头 |
+| `default` | 完全不认识的模型名 |
+
+**没配会怎样**：不硬塞一个假 provider（那会报 `ERR 未知 provider`），
+而是**直接告诉你「不知道它该用哪个 provider」+ 怎么配**。
+
+（`deepseek` / `glm` / `gemini` / `qwen` 这几个前缀是自带的、不用配。）
+
 **本插件不碰你的 API key** —— key 由适配器自己从
 `~/.dsh/.credentials.yaml` 读。
 
