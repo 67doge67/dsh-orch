@@ -1210,7 +1210,7 @@ detached，不阻塞 DSH 退出）。抽屉里应该直接能看到。
 ```
 client/client.js          浏览器侧的那个悬浮按钮（挂到聊天界面右下角）
 orch_panel.py             本地 HTTP 服务
-python/panel_page.py      面板的整页 HTML（950 行）
+python/panel_page.py      面板的整页 HTML（~1138 行）
 ```
 
 删掉之后：
@@ -1352,7 +1352,7 @@ python/
   orch_judge.py   ~1010 行  主持模型判断 + 沉淀库 + 四指标
   orch_chain.py    ~815 行  事件链（repo → route → agent → check → retry → review）
   orch_panel.py    ~795 行  本地面板的后端逻辑
-  panel_page.py    ~975 行  面板的整页 HTML（拆出去的）
+  panel_page.py    ~1138 行  面板的整页 HTML（拆出去的）
   其余            各 300-740 行（models / probe / vision / gate / config / ...）
 ```
 
