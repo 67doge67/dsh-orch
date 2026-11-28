@@ -1350,8 +1350,8 @@ python/
   orch_deliver.py  ~930 行  派活 + 升级 + 主流程（原 1715 行）
   orch_agent.py   ~1250 行  agent 循环（1170 行时 exec_tool 拆成 5 个函数）
   orch_judge.py   ~1010 行  主持模型判断 + 沉淀库 + 四指标
-  orch_chain.py    ~720 行  事件链（repo → route → agent → check → retry → review）
-  orch_panel.py    ~670 行  本地面板的后端逻辑
+  orch_chain.py    ~815 行  事件链（repo → route → agent → check → retry → review）
+  orch_panel.py    ~795 行  本地面板的后端逻辑
   panel_page.py    ~975 行  面板的整页 HTML（拆出去的）
   其余            各 300-740 行（models / probe / vision / gate / config / ...）
 ```
