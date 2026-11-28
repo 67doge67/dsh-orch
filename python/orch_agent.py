@@ -49,7 +49,7 @@
 要真隔离，只有一条路：换一个用户 / 换一台机器 / 用 OS 级沙箱。
 """
 import sys, io, os, json, time, re, shutil, subprocess, argparse
-from orch_env import build_env
+from orch_env import build_env, needs_shell, to_argv
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -351,23 +351,10 @@ _INLINE_COMPILED = [(_re.compile(p, _re.IGNORECASE), why) for p, why in INLINE_C
 #   · 删除工作目录外的文件
 #   本机同权限下挡不住这些。这里只做「命令字符串不被拼接利用」。
 # ---------------------------------------------------------------------------
-_SHELL_META = set('|&;<>()$`\\\n*?[]{}#~!\'"')
 
 
-def _needs_shell(cmd):
-    """命令里有没有 shell 才认的语法。"""
-    return any(ch in _SHELL_META for ch in cmd)
 
 
-def _to_argv(cmd):
-    """把命令拆成 argv。拆不开就返回 None（让调用方退回 shell）。"""
-    try:
-        import shlex
-        # posix=False 在 Windows 上保留反斜杠（路径）
-        argv = shlex.split(cmd, posix=(os.name != 'nt'))
-        return argv if len(argv) >= 1 else None
-    except Exception:
-        return None
 
 
 def run_command(cmd, cwd, env, timeout, on_shell=None):
@@ -377,7 +364,7 @@ def run_command(cmd, cwd, env, timeout, on_shell=None):
     used_shell=True 表示这条命令必须走 shell（有元字符或拆不开）。
     """
     import subprocess
-    if _needs_shell(cmd):
+    if needs_shell(cmd):
         # 2026-11-28：走 shell 的命令要留痕 —— 这是「可审计的任意命令」
         # 和「不设防的任意命令」的区别。
         audit_write('run_cmd_uses_shell', {
@@ -388,7 +375,7 @@ def run_command(cmd, cwd, env, timeout, on_shell=None):
         if on_shell:
             on_shell(cmd)
 # 这里必须 shell=True：
-#   `_needs_shell(cmd)` 已经判过「这条命令里有元字符（|、>、&&、引号）或者
+#   `needs_shell(cmd)` 已经判过「这条命令里有元字符（|、>、&&、引号）或者
 #   用 shlex 拆不开」—— 那种命令用 shell=False 根本跑不了。
 #   能被 shlex 拆开的命令都走下面 shell=False 那条路（L430 起）。
 # ⚠ 风险已知：shell=True 下 cmd 里的内容由 shell 解释，
@@ -400,7 +387,7 @@ def run_command(cmd, cwd, env, timeout, on_shell=None):
                            cwd=cwd, env=env, timeout=timeout)
         return p.returncode, p.stdout or b'', p.stderr or b'', True
 
-    argv = _to_argv(cmd)
+    argv = to_argv(cmd)
     if argv is None:
         if on_shell:
             on_shell(cmd)

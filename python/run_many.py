@@ -25,7 +25,7 @@ import subprocess
 import sys
 import time
 
-from orch_env import build_env
+from orch_env import build_env, needs_shell, to_argv
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -211,23 +211,10 @@ def parse_judge_stdout(stdout):
 #   · 删除工作目录外的文件
 #   本机同权限下挡不住这些。这里只做「命令字符串不被拼接利用」。
 # ---------------------------------------------------------------------------
-_SHELL_META = set('|&;<>()$`\\\n*?[]{}#~!\'"')
 
 
-def _needs_shell(cmd):
-    """命令里有没有 shell 才认的语法。"""
-    return any(ch in _SHELL_META for ch in cmd)
 
 
-def _to_argv(cmd):
-    """把命令拆成 argv。拆不开就返回 None（让调用方退回 shell）。"""
-    try:
-        import shlex
-        # posix=False 在 Windows 上保留反斜杠（路径）
-        argv = shlex.split(cmd, posix=(os.name != 'nt'))
-        return argv if len(argv) >= 1 else None
-    except Exception:
-        return None
 
 
 def run_command(cmd, cwd, env, timeout, on_shell=None):
@@ -237,14 +224,14 @@ def run_command(cmd, cwd, env, timeout, on_shell=None):
     used_shell=True 表示这条命令必须走 shell（有元字符或拆不开）。
     """
     import subprocess
-    if _needs_shell(cmd):
+    if needs_shell(cmd):
         if on_shell:
             on_shell(cmd)
         p = subprocess.run(cmd, shell=True, capture_output=True,
                            cwd=cwd, env=env, timeout=timeout)
         return p.returncode, p.stdout or b'', p.stderr or b'', True
 
-    argv = _to_argv(cmd)
+    argv = to_argv(cmd)
     if argv is None:
         if on_shell:
             on_shell(cmd)

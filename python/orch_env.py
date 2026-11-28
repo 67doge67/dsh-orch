@@ -118,3 +118,33 @@ def build_env(need_path=True, py_dir=None):
         e['PATH'] = os.pathsep.join([p for p in parts if p])
 
     return e
+
+
+# ===========================================================================
+# 命令拆分（2026-11-28 从 orch_agent.py 和 run_many.py 抽出来）
+#
+# 为什么抽：这两个文件里 _SHELL_META / _needs_shell / _to_argv
+# 是**完全相同**的三段代码（逐字符比过），改一处漏一处。
+#
+# 注意 run_command 本身没抽 —— 它依赖 audit_write（只有 orch_agent 有），
+# 而且两边的审计方式不同。等审计统一了再说，不硬抽。
+# ===========================================================================
+
+# 出现这些字符就必须走 shell（shell 才认的语法）
+_SHELL_META = set('|&;<>()$`\\\n*?[]{}#~!\'"')
+
+
+def needs_shell(cmd):
+    """命令里有没有 shell 才认的语法。"""
+    return any(ch in _SHELL_META for ch in cmd)
+
+
+def to_argv(cmd):
+    """把命令拆成 argv。拆不开就返回 None（让调用方退回 shell）。"""
+    try:
+        import shlex
+        # posix=False 在 Windows 上保留反斜杠（路径）
+        argv = shlex.split(cmd, posix=(os.name != 'nt'))
+        return argv if len(argv) >= 1 else None
+    except Exception:
+        return None
