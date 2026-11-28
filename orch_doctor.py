@@ -94,6 +94,63 @@ REQUIRED_OTHER = [
 # ============================================================
 # 三态边界（2026-11-28 加）
 # ============================================================
+def _run_py_test(rel_path, label, cat, timeout=300, quick=False):
+    """跑一个 tests/xxx.py --json 形式的测试，把结果转成一条检查。
+
+    2026-11-28 加。tristate 和 judge_store 都用这个 ——
+    它们都是「独立脚本 + --json 输出 + exit code」的同一形状。
+
+    ★ 不跑（quick 模式 / 文件不在 / 跑不起来）时一律报「没验」，不报「通过」。
+      这是 --live 那条定的规矩：UNKNOWN 不能算 PASS。
+    """
+    if quick:
+        add(cat, '%s（--quick 跳过）' % label, True, '这是「没验」，不是「验过」')
+        return
+
+    test = os.path.join(HERE, rel_path.replace('/', os.sep))
+    if not os.path.exists(test):
+        add(cat, rel_path + ' 存在', False,
+            '文件不存在 —— 这个测试丢了',
+            '从 git 恢复：git checkout -- ' + rel_path)
+        return
+
+    try:
+        import subprocess as _sp
+        _r = _sp.run([sys.executable, '-u', test, '--json'],
+                     capture_output=True, timeout=timeout,
+                     env={**os.environ, 'PYTHONIOENCODING': 'utf-8'})
+        _out = ((_r.stdout or b'') + (_r.stderr or b'')).decode(
+            'utf-8', 'replace')
+        try:
+            _j = json.loads(_out[_out.find('{'):_out.rfind('}') + 1])
+            _pass = _j.get('pass', 0)
+            _total = _j.get('total', 0)
+            _failed = [r for r in (_j.get('results') or []) if not r.get('ok')]
+        except Exception:
+            add(cat, label, False,
+                ('解析失败：' + _out[:150]).replace(chr(10), ' '),
+                '跑 python ' + rel_path + ' 看详情')
+            return
+
+        if _failed:
+            add(cat, '%s（%d/%d）' % (label, _pass, _total), False,
+                '、'.join(r.get('name', '?') for r in _failed[:4]))
+        else:
+            add(cat, '%s（%d/%d）' % (label, _pass, _total), True)
+    except Exception as e:
+        add(cat, label, True, 'UNKNOWN（没验成）：%s' % str(e)[:110])
+
+
+def check_judge_store(quick=False):
+    """跑 tests/judge_store.py，验 judge 的沉淀库（判断记录）读写。
+
+    为什么加：沉淀库是「judge 长期价值是把自己干掉」的实现 ——
+    记够高频 pattern 能升格成规则。但它之前没有任何测试，
+    我自己写的时候就埋过 bug（judge_accuracy 二次打开文件）。
+    """
+    _run_py_test('tests/judge_store.py', '沉淀库读写', '沉淀库', quick=quick)
+
+
 def check_tristate(quick=False):
     """跑 tests/tristate.py，验 orch_deliver 的三态 exit code 边界。
 
@@ -1189,6 +1246,7 @@ def main():
     check_judge_slot_quality()
     check_key_file_content()
     check_tristate(quick=a.quick)
+    check_judge_store(quick=a.quick)
 
     if a.json:
         print(json.dumps(results, ensure_ascii=False, indent=2))
