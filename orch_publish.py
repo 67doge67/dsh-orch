@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-r"""publish_git.py —— 装完 Git 之后，一条命令把仓库初始化好
+r"""orch_publish.py —— 装完 Git 之后，一条命令把仓库初始化好
 
 它做什么（按顺序，每步都会告诉你结果）：
     ① 检查 git 在不在
@@ -15,9 +15,9 @@ r"""publish_git.py —— 装完 Git 之后，一条命令把仓库初始化好
     ✗ 不碰你的凭据
 
 用法：
-    python publish_git.py                 初始化 + 首次提交
-    python publish_git.py --message "..." 自定义提交信息
-    python publish_git.py --dry-run       只看会做什么，不真做
+    python orch_publish.py                 初始化 + 首次提交
+    python orch_publish.py --message "..." 自定义提交信息
+    python orch_publish.py --dry-run       只看会做什么，不真做
 
 跑完之后它会告诉你怎么建远程仓库、怎么 push。
 """
