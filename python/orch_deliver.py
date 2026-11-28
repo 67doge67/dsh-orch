@@ -277,6 +277,47 @@ def parse_audit_from_stdout(stdout_text):
     return recs, bad
 
 
+# ============================================================
+# 「没跑完」的停止原因（2026-11-29 加，SOL 评估后定的）
+# ============================================================
+#
+# ★ 为什么单独抽出来：
+#   SOL 指出「『坏的东西必须红』≠『所有异常都返回 verified_fail』」。
+#   一个任务可能：
+#     · 真的跑完了，产物确实不合格   → verified_fail（验收器的结论可信）
+#     · 压根没跑完（取消/超时/崩溃） → 产成品是半成品，**验它没有意义**
+#
+#   原代码的问题：agent 一返回就**立刻验收**，不管它为什么停。
+#   于是：
+#     取消（stop_reason=cancelled）→ 半成品 → 验收 → verified_fail
+#     父进程消失（parent_gone）    → 同上
+#     超时（max_seconds）           → 同上
+#   而用户看到 verified_fail 会以为「模型干砸了」，
+#   真相是「它还没干完」—— 这是两种完全不同的结论。
+#
+#   ★ SOL 的判据：
+#       有效验收确实证明不满足要求     → verified_fail
+#       生产中断/验收器崩溃/证据损坏   → unverified + 结构化原因
+#       尚未完成                       → **不是 unverified，是「还没有结论」**
+#
+#   实现上：没跑完 → 跳过验收，判 unverified，并写清 stop_reason。
+#   （「还没有结论」在状态机里就是 state 不到 completed。
+#     但 sync 模式下工具必须返回一个三态给调用方，所以用 unverified + reason。）
+
+INCOMPLETE_STOP_REASONS = (
+    # 预算/时间/轮数耗尽 —— 半成品
+    'max_seconds', 'max_seconds_reached', 'max_rounds', 'max_tokens',
+    'no_progress', 'llm_error',
+    # ★ 2026-11-29 补：用户主动停 / 父进程消失 —— 也是半成品
+    'cancelled', 'parent_gone',
+)
+
+
+def is_incomplete(stop_reason):
+    """这次执行到底跑完了没有。跑完 = 产物可验；没跑完 = 验它就是误导。"""
+    return (stop_reason or '') in INCOMPLETE_STOP_REASONS
+
+
 def run_attempt(model, task, workdir, max_seconds, allow, extra_argv=None,
                 min_seconds=0, timeout_pad=120, agent_script=None,
                 context_mode='fresh', status_id=None):
@@ -756,8 +797,24 @@ def main():
                     context_mode=a.context_mode, status_id=_tid,
                      min_seconds=getattr(a, 'min_seconds', 0) or 0)
     r1['budget_seconds'] = a.max_seconds
-    v1 = verify_with_tamper_check(a.verify, workdir, a.verify_timeout, verifier_snap,
-                                  verify_before=True)
+
+    # ★ 2026-11-29（SOL 指出的「验收入口隔离」）：
+    #   agent 没跑完就去验收 = 拿半成品验 = 报一个像「活没干好」的 verified_fail。
+    #   那是**误导** —— 真相是「它还没干完」。
+    #   所以：没跑完 → 跳过验收，直接 unverified，并把 stop_reason 写进原因。
+    _r1_stop = r1.get('stop_reason')
+    if is_incomplete(_r1_stop):
+        v1 = {
+            'status': 'unverified',
+            'reason': 'incomplete:%s' % _r1_stop,
+            'detail': ('执行没跑完（stop_reason=%s），产物是半成品，'
+                       '跳过验收 —— 验它只会得到一个误导性的结论。'
+                       % _r1_stop),
+            'skipped': True,
+        }
+    else:
+        v1 = verify_with_tamper_check(a.verify, workdir, a.verify_timeout,
+                                      verifier_snap, verify_before=True)
     attempts.append({'attempt': 1, 'model': m1, 'exec': r1, 'verify': v1})
 
     final_status = v1['status']
@@ -771,10 +828,8 @@ def main():
     #   ① 跑完了，但写错了      -> 换模型有独立解法的价值，值得升级
     #   ② 没跑完（时间/轮数耗尽） -> 产物只是「没写完」，换个模型同样跑不完
     #                              白花一轮钱，还多等一倍时间
-    _incomplete_reasons = ('max_seconds', 'max_seconds_reached',
-                           'max_rounds', 'max_tokens', 'no_progress',
-                           'llm_error')
-    _run_completed = r1.get('stop_reason') not in _incomplete_reasons
+    # ★ 2026-11-29：改用统一的 is_incomplete()（含 cancelled / parent_gone）
+    _run_completed = not is_incomplete(r1.get('stop_reason'))
 
 
     if (final_status == 'verified_fail'
