@@ -385,6 +385,61 @@ def check_http():
             'HTTP %s' % st,
             '写操作必须挡住外部来源（防 CSRF）')
 
+        # ---- ⑤-b 取消接口（2026-11-28 加，府主：「能停」那条）----
+        #
+        # 为什么单独测它：
+        #   · 它是「停止」功能的唯一入口，坏了用户就停不了任务
+        #   · 它接受一个 id 参数 —— 要防「随便给个 id 就写标记」
+        import sys as _sys_c
+        _sys_c.path.insert(0, os.path.join(HERE, 'python'))
+        try:
+            # ★ 关键：orch_status 的 STATUS_FILE 由 orch_config.DSH_HOME 决定，
+            #   而 DSH_HOME 是从**环境变量**读的。
+            #   面板子进程的 env 里是隔离的 home，所以主进程也必须指到同一个地方 ——
+            #   否则「主进程造任务 → 面板找不到任务」（实测第一次就踩了这个）。
+            _old_home = os.environ.get('DSH_HOME')
+            os.environ['DSH_HOME'] = home
+            import orch_config as _cfg_c
+            import importlib as _il_c
+            _il_c.reload(_cfg_c)
+            import orch_status as _ost_c
+            _il_c.reload(_ost_c)
+            # 造一个「在跑」的假任务
+            _tid = _ost_c.begin('deliver', 'ui-smoke-fake',
+                                'UI 冒烟造的假任务', home)
+            st, _h, txt = http_call(
+                base + '/api/status/cancel', method='POST',
+                origin=GOOD_ORIGINS[0], token=token, body={'id': _tid})
+            add('POST /api/status/cancel 能停一个在跑的任务', is_ok(st),
+                'HTTP %s %s' % (st, (txt or '')[:50]),
+                '这是「停止」按钮的唯一入口，它坏了就停不了任务')
+            st2, _h2, txt2 = http_call(
+                base + '/api/status/cancel', method='POST',
+                origin=GOOD_ORIGINS[0], token=token,
+                body={'id': 'ffffffffffff'})
+            add('取消一个不存在的任务被拒（404）', st2 == 404,
+                'HTTP %s' % st2,
+                '否则会给已结束的任务留一个取消标记，堆积在 orch-cancel/ 里')
+            st3, _h3, _t3 = http_call(
+                base + '/api/status/cancel', method='POST',
+                origin=GOOD_ORIGINS[0], token=token,
+                body={'id': '../etc/passwd'})
+            add('取消接口拒绝坏格式 id（400）', st3 == 400,
+                'HTTP %s' % st3,
+                'id 要校验成 12 位 hex，否则可能被拿来做路径穿越')
+            _ost_c.clear_cancel(_tid)
+            _ost_c.finish(_tid, 'error', note_text='UI 冒烟清理')
+            # 恢复环境（不然影响后面的检查）
+            if _old_home is None:
+                os.environ.pop('DSH_HOME', None)
+            else:
+                os.environ['DSH_HOME'] = _old_home
+            _il_c.reload(_cfg_c)
+            _il_c.reload(_ost_c)
+        except Exception as _e:
+            add('取消接口检查', False,
+                '跑不起来：%s: %s' % (type(_e).__name__, str(_e)[:90]),
+                '这个检查自己崩了 —— 不要用 except: pass 吞它')
         # ---- ⑥ 没有 token 的写操作必须被拒 ----
         st, _h, _b = http_call(
             base + '/api/slots/set', method='POST',

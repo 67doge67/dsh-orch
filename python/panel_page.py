@@ -411,6 +411,14 @@ function card(t, isRunning){
     <div class="task">${esc(t.task||'（无描述）')}</div>
     ${meta.length?`<div class="meta">${meta.map(m=>'<span>'+m+'</span>').join('')}</div>`:''}
     ${isRunning?'<div class="bar"><i></i></div>':''}
+    ${isRunning ? (t.cancel_requested
+        ? `<div class="meta" style="margin-top:8px">
+             <span style="color:#f0b429">⏹ 已请求停止，等它跑完当前这一步…</span>
+           </div>`
+        : `<div class="meta" style="margin-top:8px">
+             <button class="btn small" data-cancel-id="${esc(t.id||'')}"
+                     style="font-size:11px;padding:3px 10px">停止</button>
+           </div>`) : ''}
     ${notes?`<div class="notes">${notes}</div>`:''}
   </div>`;
 }
@@ -560,6 +568,56 @@ function fmtTok(n) {
   if (x >= 1e3) return (x / 1e3).toFixed(1) + 'K';
   return String(x);
 }
+
+// ===== 停止任务（2026-11-28 加，府主：「能停」那条）=====
+//
+// ★ 两个「不是」：
+//   · 不是「立刻停」—— agent 要跑完当前这一步（可能是一次 LLM 调用）
+//     才会在下一轮开头检查到取消标记。
+//   · 点了之后**不能**把任务显示成「已完成」——「请求了」不等于「停了」。
+//     这里只把它标成「已请求停止」，真正的状态等 agent 收尾后由
+//     orch_deliver 写进 orch-status.json。
+//
+// ★ 为什么用事件委托而不是 onclick：
+//   卡片是每次 tick 重建的，onclick 内联不好维护；
+//   而且内联 onclick 在某些 CSP 下会被拦。
+async function cancelTask(tid, btn) {
+  if (!tid) return;
+  if (btn) { btn.disabled = true; btn.textContent = '请求中…'; }
+  try {
+    const r = await fetch('/api/status/cancel', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({id: tid}),
+    });
+    const d = await r.json();
+    if (d.ok) {
+      if (btn) {
+        btn.textContent = '已请求停止';
+        btn.style.color = '#f0b429';
+      }
+    } else {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '停止';
+        btn.title = d.msg || '失败';
+      }
+      alert('停止请求失败：' + (d.msg || ('HTTP ' + r.status)));
+    }
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.textContent = '停止'; }
+    alert('请求失败：' + e.message);
+  }
+}
+
+// 事件委托：点任何 [data-cancel-id] 都走 cancelTask
+document.addEventListener('click', (ev) => {
+  const b = ev.target.closest ? ev.target.closest('[data-cancel-id]') : null;
+  if (b) {
+    ev.preventDefault();
+    cancelTask(b.getAttribute('data-cancel-id'), b);
+  }
+});
 
 // ===== 设置页（2026-11-28 加，府主：「专门加一个设置页」）=====
 //
