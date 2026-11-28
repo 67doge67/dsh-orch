@@ -44,18 +44,22 @@ jobs:
           python-version: ${{ matrix.python }}
 
       - name: 装 PyYAML
+        shell: bash
         run: python -m pip install --upgrade pip pyyaml
 
       # ---------- ① 契约测试 + 样例测试 ----------
       - name: 契约与样例测试
+        shell: bash
         run: node --test tests/contract.test.mjs tests/examples.test.mjs
 
       # ---------- ② 发布包完整性 ----------
       - name: 发布包完整性
+        shell: bash
         run: node scripts/verify-package.mjs
 
       # ---------- ③ Python 语法 ----------
       - name: Python 语法
+        shell: bash
         run: python -m compileall -q python
 
       # ---------- ④ 每个脚本能 --help（真跑，不是只看语法） ----------
@@ -101,6 +105,7 @@ jobs:
 
       # ---------- ④b 自检（代码本身有没有被改坏） ----------
       - name: 插件自检
+        shell: bash
         run: python orch_doctor.py --ci
         # ★ --ci：跳过「验配置」的 4 项（槽位/路由表没填不算失败）。
         #   CI 的 DSH_HOME 是空的，本来就没有 orch-config.json ——
@@ -108,6 +113,7 @@ jobs:
 
       # ---------- ⑤ 端到端（全新临时 DSH_HOME + fake LLM） ----------
       - name: 端到端交付
+        shell: bash
         run: python tests/e2e_deliver.py
 
       # ---------- ⑥ 测试本身有效（故意改坏必须变红） ----------
