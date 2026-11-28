@@ -357,7 +357,9 @@ def record_judgment(signals, plan, outcome=None):
                  （判完之后有了执行结果，可以回来补 —— 这是「judge 准不准」的数据）
     """
     import time
+    import uuid
     rec = {
+        'id': uuid.uuid4().hex[:12],      # Step 4：判断 ID（能回填结果）
         'ts': time.strftime('%Y-%m-%dT%H:%M:%S'),
         'fingerprint': signals.get('project_fingerprint'),
         'task_class': signals.get('task_class_hint'),
@@ -383,6 +385,9 @@ def record_judgment(signals, plan, outcome=None):
         with io.open(p, 'a', encoding='utf-8', newline='\n') as f:
             f.write(json.dumps(rec, ensure_ascii=False) + '\n')
         _trim_store(p)
+        # 把 id 塞回 plan，调用方回填结果时要用
+        if isinstance(plan, dict):
+            plan['judgment_id'] = rec['id']
         return True
     except Exception:
         return False
@@ -508,6 +513,152 @@ def store_stats():
         'rule_candidates': cands[:10],
         # 核心 KPI：「模型介入占比」应该逐月下降
         'model_call_ratio': round(model_n / total, 3) if total else None,
+    }
+
+
+
+def record_outcome(judgment_id, status, kind=None, note=''):
+    """判完之后回填结果（Step 4 的追溯基础）。
+
+    用法：
+        plan = judge_or_fallback(...)
+        ... 跑完链 ...
+        record_outcome(plan['judgment_id'], result['status'],
+                       result.get('kind'), '跑完了')
+
+    为什么必须回填（评估会议）：
+        「没有回归集的 judge 不是 judge，是玄学。」
+        没有结果的判断，无法知道 judge 准不准。
+    """
+    p = _store_path()
+    if not os.path.exists(p):
+        return False
+    try:
+        lines = io.open(p, encoding='utf-8').readlines()
+    except Exception:
+        return False
+
+    changed = False
+    out = []
+    for line in lines:
+        line2 = line
+        try:
+            r = json.loads(line)
+            if r.get('id') == judgment_id:
+                r['outcome'] = {'status': status, 'kind': kind, 'note': note}
+                line2 = json.dumps(r, ensure_ascii=False) + '\n'
+                changed = True
+        except Exception:
+            pass
+        out.append(line2)
+
+    if changed:
+        try:
+            io.open(p, 'w', encoding='utf-8', newline='\n').writelines(out)
+        except Exception:
+            return False
+    return changed
+
+
+def judge_accuracy():
+    """算 judge 准不准（评估会议要的四个量化指标里的两个）。
+
+    指标 1：confidence 相关性
+        high confidence 的通过率 vs low 的
+        如果差不多 → confidence 是假的，judge 没在判断
+
+    指标 2：verify 建议 vs 实际 kind
+        judge 说「能自动验收」，实际返回 verifier_bad → judge 判错了
+
+    指标 3：判错代价加权
+        派错模型（代价小）vs 拆错任务（代价大）
+        这里用「拆了但全 fail」作为高代价错误
+    """
+    p = _store_path()
+    if not os.path.exists(p):
+        return {'total': 0, 'with_outcome': 0}
+
+    rows = []
+    for line in io.open(p, encoding='utf-8', errors='ignore'):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            r = json.loads(line)
+        except Exception:
+            continue
+        if r.get('outcome'):
+            rows.append(r)
+
+    if not rows:
+        return {'total': 0, 'with_outcome': 0,
+                'note': '还没有回填结果的判断 —— 无法算准确率'}
+
+    # ① confidence × 通过率
+    by_conf = {}
+    for r in rows:
+        c = r.get('confidence') or '?'
+        ok = (r['outcome'].get('status') == 'verified_pass')
+        d = by_conf.setdefault(c, {'n': 0, 'pass': 0})
+        d['n'] += 1
+        if ok:
+            d['pass'] += 1
+
+    conf_stats = {c: {'n': d['n'], 'pass': d['pass'],
+                      'rate': round(d['pass'] / d['n'], 3)}
+                  for c, d in by_conf.items()}
+
+    # confidence 相关性：high 的通过率应该 > medium > low
+    hi = conf_stats.get('high', {}).get('rate')
+    lo = conf_stats.get('low', {}).get('rate')
+    conf_works = None
+    if hi is not None and lo is not None:
+        conf_works = (hi > lo)
+
+    # ② verify 建议 vs 实际 kind
+    #   judge 建议了具体 verify 命令，但实际返回 verifier_bad → 判错了
+    verify_wrong = 0
+    verify_checked = 0
+    for r in rows:
+        if not r.get('verify_suggested'):
+            continue
+        # 只有「建议了具体命令」才检查（verify_hint 是模糊描述，不算）
+        if '[' not in str(r.get('verify_suggested')):
+            continue
+        verify_checked += 1
+        if (r['outcome'].get('kind') == 'verifier_bad'):
+            verify_wrong += 1
+
+    # ③ 判错代价加权
+    #   高代价：judge 说要拆（should_split）但所有子任务都 fail
+    #   低代价：judge 判 high 但 fail（可能是模型的问题）
+    high_cost_errors = 0
+    for r in rows:
+        if r.get('should_split') and r['outcome'].get('status') in (
+                'verified_fail', 'unverified', 'no_outsourcer'):
+            high_cost_errors += 1
+
+    # ④ 按 source 分（规则/模型/缓存 各自的通过率）
+    by_source = {}
+    for r in rows:
+        src = r.get('source') or '?'
+        ok = (r['outcome'].get('status') == 'verified_pass')
+        d = by_source.setdefault(src, {'n': 0, 'pass': 0})
+        d['n'] += 1
+        if ok:
+            d['pass'] += 1
+
+    source_stats = {s: {'n': d['n'], 'rate': round(d['pass'] / d['n'], 3)}
+                    for s, d in by_source.items()}
+
+    return {
+        'total': sum(1 for _ in io.open(p, encoding='utf-8', errors='ignore')),
+        'with_outcome': len(rows),
+        'by_confidence': conf_stats,
+        'confidence_is_meaningful': conf_works,
+        'verify_suggestion_wrong': (verify_wrong, verify_checked),
+        'high_cost_errors': high_cost_errors,
+        'by_source': source_stats,
     }
 
 
@@ -650,7 +801,71 @@ def main():
     ap.add_argument('--json', action='store_true')
     ap.add_argument('--stats', action='store_true',
                     help='看沉淀库统计（模型介入占比 = judge 的核心 KPI）')
+    ap.add_argument('--accuracy', action='store_true',
+                    help='算 judge 准不准（四个量化指标）')
+    ap.add_argument('--outcome', default='',
+                    help='回填结果：<judgment_id>:<status>[:<kind>]'
+                         '  例如 abc123:verified_pass')
     a = ap.parse_args()
+
+    if a.outcome:
+        parts = a.outcome.split(':')
+        if len(parts) < 2:
+            print('格式：<judgment_id>:<status>[:<kind>]', file=sys.stderr)
+            return 2
+        jid, status = parts[0], parts[1]
+        kind = parts[2] if len(parts) > 2 else None
+        changed = record_outcome(jid, status, kind)
+        print('%s 回填 %s → %s%s' % (
+            '✓' if changed else '✗ 没找到', jid, status,
+            (' / ' + kind) if kind else ''))
+        return 0
+
+    if a.accuracy:
+        acc = judge_accuracy()
+        if a.json:
+            print(json.dumps(acc, ensure_ascii=False, indent=2))
+        else:
+            print('=' * 66)
+            print(' judge 准不准（四个量化指标）')
+            print('=' * 66)
+            print('  总判断: %d   已回填结果: %d'
+                  % (acc.get('total', 0), acc.get('with_outcome', 0)))
+            if acc.get('note'):
+                print('  %s' % acc['note'])
+                return 0
+            print()
+            print('  ① 按 confidence 分档的通过率:')
+            for c, d in (acc.get('by_confidence') or {}).items():
+                print('     %-8s n=%-4d 通过率 %.1f%%'
+                      % (c, d['n'], d['rate'] * 100))
+            cw = acc.get('confidence_is_meaningful')
+            if cw is None:
+                print('     （数据不够，无法判断 confidence 有没有意义）')
+            elif cw:
+                print('     ✓ confidence 有意义（high 的通过率高于 low）')
+            else:
+                print('     ✗ confidence 是假的（high 和 low 通过率差不多）')
+
+            vw = acc.get('verify_suggestion_wrong')
+            if vw:
+                wrong, checked = vw
+                if checked:
+                    print()
+                    print('  ② verify 建议出错: %d / %d（%.1f%%）'
+                          % (wrong, checked, wrong * 100.0 / checked))
+                else:
+                    print()
+                    print('  ② verify 建议: 还没有「具体命令」级别的建议可验')
+
+            print()
+            print('  ③ 高代价错误（判要拆但全 fail）: %d' % acc.get('high_cost_errors', 0))
+            print()
+            print('  ④ 按来源的通过率:')
+            for s_, d in (acc.get('by_source') or {}).items():
+                print('     %-8s n=%-4d 通过率 %.1f%%'
+                      % (s_, d['n'], d['rate'] * 100))
+        return 0
 
     if a.stats:
         st = store_stats()
