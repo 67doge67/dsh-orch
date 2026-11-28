@@ -52,6 +52,49 @@ set DSH_LLM_BASE=https://你的服务/v1       # 自带适配器只支持 OpenAI
 
 > 用 orch_deliver 把 X 做成 Y，验收跑 `python D:/checks/v.py D:/work/out`
 
+**⑤ 那一步不用自己从零写 —— 有四种模板：**
+
+```bash
+# 产物是个文件（检查存在、非空、行数）
+python orch_makecheck.py file --out D:/checks/v.py --target answer.txt \
+    --artifact D:/work/out/answer.txt
+
+# 产物是 JSON（检查合法 + 必需键）
+python orch_makecheck.py json --out D:/checks/v.py --target out.json --keys "id,name"
+
+# 有测试（**最硬的模板**：能挡住三种坏产物）
+python orch_makecheck.py pytest --out D:/checks/v.py --artifact D:/work/out
+
+# 只查命令退出码（最松，能不用就别用）
+python orch_makecheck.py exit0 --out D:/checks/v.py --cmd "python build.py"
+```
+
+**它会做三件事：**
+1. **生成一个可读、可改的 `.py` 文件**（不是黑盒检查器 —— 你想改随时改）
+2. **告诉你这个模板能挡住什么、挡不住什么**（file 挡不住「内容写错」，
+   因为只有你知道正确答案）
+3. **自动跑一次突变测试**，确认这个尺子真的会失败
+
+```
+── 这个模板能挡住什么 ──
+  ✓ empty
+  ✓ fake
+  ✓ truncate —— **只要你的测试写对了**
+  ✗ 测试本身没覆盖到的行为
+  原因：能力上限 = 你测试的质量。
+
+【验证】
+  ✓ empty      验收器变红（正确）
+  ✓ fake       验收器变红（正确）
+  ✓ truncate   验收器变红（正确）
+  ✓ 你的尺子够硬
+```
+
+★ **第 2 点很关键**：`file` 模板只能挡住「空」，
+挡不住「写了个假内容」和「只写了一半」—— 因为它不知道正确答案长什么样。
+**与其让你以为它够硬，不如一开始就说清它的边界。**
+要更硬的尺子，用 `pytest` 模板（把断言写进测试）。
+
 **装完想确认真的装上了：**
 
 ```bash

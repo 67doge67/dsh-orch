@@ -130,6 +130,8 @@ def check():
         'test.mjs', 'x.mjs', 'x.py', 'a.py', 'b.py', 'y.py',
         # 2026-11-28 加：orch_verify_selfcheck 的例子里用 v.py 当验收器名
         'v.py', 'bad.py', 'answer.txt',
+        # orch_makecheck 的例子里用 build.py / out.json 当示例名
+        'build.py', 'out.json', 'check.py', 'total.py', 'test_total.py',
         'llm_chat.py', 'verify_out.py', 'verify_in.py', 'hi.py',
     }
     missing = []

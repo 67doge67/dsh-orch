@@ -28,7 +28,8 @@
     "orch_setup.py",
     "orch_doctor.py",
     "orch_live.py",
-    "orch_livecheck.py"
+    "orch_livecheck.py",
+    "orch_makecheck.py"
   ],
   "dsh": {
     "bundle": {
