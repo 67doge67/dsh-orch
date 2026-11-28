@@ -369,6 +369,35 @@ def run_attempt(model, task, workdir, max_seconds, allow, extra_argv=None,
             d = json.loads(io.open(report_path, encoding='utf-8').read())
             rec['stop_reason'] = d.get('stop_reason')
             rec['rounds'] = d.get('rounds')
+
+            # ★ 2026-11-28 修（真实使用抓到的真 bug，不是评审说的）
+            #
+            # 实测场景（WPS 自启任务）：
+            #   模型在 30 秒里读了同一个测试文件 **78 次**，一次都没写文件，
+            #   跑满 40 轮被截断，而 **ok=True**。
+            #
+            # 根因：orch_agent.py 的退出码是
+            #     `return 0 if stop_reason != 'llm_error' else 1`
+            #   所以「跑满轮数被截断」也是退出码 0 → rec['ok'] = True
+            #   → step_agent 以为「派活成功了」→ 上层拿到 ok=True 却什么都没有。
+            #
+            #   这是比「代码有 bug」更糟的一类：**它会不会被误判成成功**。
+            #   三态判定（verified_pass/fail/unverified）本来就是为了防这个，
+            #   结果在它前面先被 ok=True 骗过去一次。
+            #
+            # 修法：截断不算完成。
+            #   · no_tool_calls  → 模型主动收工（算完成，ok 保持 True）
+            #   · max_rounds / max_seconds / max_tokens → 被截断（ok=False）
+            #   · llm_error → 退出码本来就非 0（ok=False）
+            _TRUNCATED = ('max_rounds', 'max_seconds', 'max_tokens')
+            _sr = rec['stop_reason']
+            if rec['ok'] and _sr in _TRUNCATED:
+                rec['ok'] = False
+                rec['error'] = (
+                    '模型没做完就被截断了（stop_reason=%s，跑了 %s 轮 / %s 秒）。'
+                    '这不代表「活干完了」—— 只是没时间了。'
+                    '要么加大预算重试，要么把任务拆小。'
+                    % (_sr, rec.get('rounds'), rec.get('seconds')))
             rec['tokens_in'] = d.get('tokens_in')
             rec['tokens_out'] = d.get('tokens_out')
             # ★ 读磁盘副本 —— 用**调度器自己记的 audit_path**，
