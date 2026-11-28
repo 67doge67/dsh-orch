@@ -14,6 +14,17 @@ import sys
 
 import types
 
+# 2026-11-28 加：GitHub Actions 的 Windows runner 默认 locale 是 en-US，
+# Python 的 stdout 编码会是 cp1252（charmap），**打印中文直接崩**。
+# 实测：CI 报 `UnicodeEncodeError: 'charmap' codec can't encode character`，
+#       而这个脚本 --help 时正好打印「用法: python exec_lines.py <file.py>」。
+# 本地是中文 Windows（GBK 能编中文），所以本地永远复现不了。
+try:
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+except Exception:
+    pass
+
 
 
 

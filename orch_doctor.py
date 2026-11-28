@@ -613,8 +613,18 @@ def check_python(quick=False):
         uses_argparse = ('argparse' in src) or ('add_argument' in src)
 
         try:
+            # 2026-11-28 修（CI 真因）：
+            #   GitHub Actions 的 Windows runner 默认 locale 是 en-US，
+            #   子进程 Python 的 stdout 编码会是 cp1252（charmap），
+            #   **任何打印中文的脚本都会 UnicodeEncodeError 直接崩**。
+            #   实测：exec_lines.py --help 打印「用法: python ...」就挂了。
+            #   根治办法不是每个脚本各加一遍 reconfigure，而是**给子进程设
+            #   PYTHONIOENCODING=utf-8** —— 一处管住所有子进程。
             r = subprocess.run([sys.executable, '-u', p, '--help'],
-                               capture_output=True, timeout=30)
+                               capture_output=True, timeout=30,
+                               env={**os.environ,
+                                    'PYTHONIOENCODING': 'utf-8',
+                                    'PYTHONUTF8': '1'})
             out = ((r.stdout or b'') + (r.stderr or b'')).decode(
                 'utf-8', 'replace')
 
