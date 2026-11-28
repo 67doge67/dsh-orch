@@ -510,6 +510,98 @@ def run_chain(task, workdir, verify_spec=None,
 
 
 # ============================================================
+# judge 接进 chain（2026-11-28，Step 6）
+#
+# 为什么用新函数而不改 run_chain：
+#   run_chain 被 lib/index.js 调用，签名稳定；测试也依赖它。
+#   加一个新函数，让调用方选择要不要 judge。
+#
+# 形状（评估会议定的）：
+#   plan = judge_or_fallback(...)      ← 链外，可失败可降级
+#   for each sub_task in plan.tasks:   ← 可能 1 条也可能 N 条
+#       run_chain(sub_task, config)
+# ============================================================
+
+def run_chain_with_judge(task, workdir, verify_spec=None, user_hint='',
+                         use_judge=True, judge_timeout=120,
+                         explicit_model=None, **kwargs):
+    """judge 在前，chain 在后。judge 挂了就退化成单链。
+
+    参数：
+        use_judge: 关掉就等价于直接 run_chain（A/B 对比用）
+
+    返回在原结构上加两个字段：
+        plan     判断结果（None 表示没问）
+        results  多条任务时的逐条结果（单条时为 None）
+    """
+    plan = None
+
+    if use_judge:
+        try:
+            import orch_judge as _judge
+            plan = _judge.judge_or_fallback(
+                task, workdir, user_hint,
+                executor_model=explicit_model,
+                timeout=judge_timeout)
+        except Exception as e:
+            # judge 崩了不拖垮链（评估会议：可降级）
+            plan = {
+                'degraded': True,
+                'degraded_reason': 'judge 崩了: %s' % str(e)[:120],
+                'tasks': [{'task': None, 'config': {}, 'source': 'fallback'}],
+            }
+
+    tasks = (plan or {}).get('tasks') or [{'task': None, 'config': {}}]
+
+    results = []
+    for i, t in enumerate(tasks):
+        sub_task = t.get('task') or task
+        cfg = t.get('config') or {}
+
+        # config 覆盖默认（judge 判出来的）
+        kw = dict(kwargs)
+        kw['verify_spec'] = cfg.get('verify') or verify_spec
+        kw['explicit_model'] = cfg.get('model') or explicit_model
+
+        r = run_chain(sub_task, workdir, **kw)
+        r['_sub_index'] = i
+        r['_sub_source'] = t.get('source')
+        r['_sub_confidence'] = t.get('confidence')
+        results.append(r)
+
+    # ---- 汇总（评估会议：不能因为第 1 条通过就判整个 pass）----
+    statuses = [r.get('status') for r in results]
+    if not statuses:
+        status = 'unverified'
+    elif all(s == 'verified_pass' for s in statuses):
+        status = 'verified_pass'
+    elif any(s == 'verified_fail' for s in statuses):
+        status = 'verified_fail'
+    elif any(s == 'no_outsourcer' for s in statuses):
+        status = 'no_outsourcer'
+    else:
+        status = 'unverified'
+
+    if len(results) == 1:
+        verdict = results[0].get('verdict') or ''
+    else:
+        verdict = '拆成 %d 条任务：%s' % (
+            len(results),
+            ' / '.join('第%d条 %s' % (i + 1, s)
+                       for i, s in enumerate(statuses)))
+
+    return {
+        'status': status,
+        'chain': results[-1].get('chain') if results else [],
+        'verdict': verdict,
+        'plan': plan,
+        'results': results if len(results) > 1 else None,
+        'total_seconds': sum(r.get('total_seconds') or 0 for r in results),
+    }
+
+
+
+# ============================================================
 # CLI
 # ============================================================
 
@@ -540,11 +632,15 @@ def main():
                          '结果原样放在 chain 里，不改变顶层 status')
     ap.add_argument('--review-model', default='',
                     help='评审员用哪个模型（不写就走 gatekeeper 槽位）')
+    ap.add_argument('--judge', dest='judge', action='store_true', default=False,
+                    help='先用主持模型判断（派谁/拆不拆/验收方式），再跑链')
+    ap.add_argument('--no-judge', dest='judge', action='store_false',
+                    help='不用 judge，直接走机械 route（默认）')
+    ap.add_argument('--hint', default='', help='给 judge 的额外提示')
     ap.add_argument('--json', action='store_true')
     a = ap.parse_args()
 
-    result = run_chain(
-        task=a.task, workdir=a.workdir,
+    common = dict(
         verify_spec=a.verify or None,
         explicit_model=a.model or None,
         task_type=a.task_type, difficulty=a.difficulty,
@@ -558,6 +654,13 @@ def main():
         review=a.review,
         review_model=a.review_model or None,
     )
+
+    if a.judge:
+        # common 里已经有 explicit_model，不能再单独传（会重复）
+        result = run_chain_with_judge(
+            a.task, a.workdir, user_hint=a.hint, use_judge=True, **common)
+    else:
+        result = run_chain(task=a.task, workdir=a.workdir, **common)
 
     if a.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -582,6 +685,21 @@ def main():
             else:
                 extra = str(s.get('error') or s.get('markers') or '')[:50]
             print('  %s %-10s %s' % (mark, name, extra))
+        # judge 的摘要（有才显示）
+        pl = result.get('plan')
+        if pl:
+            print()
+            print('  判断（judge）:')
+            print('    来源: %s  置信度: %s' % (pl.get('source'), pl.get('confidence')))
+            if pl.get('degraded'):
+                print('    ⚠ 降级: %s' % pl.get('degraded_reason'))
+            if pl.get('skipped_model_reason'):
+                print('    ✓ %s' % pl['skipped_model_reason'])
+            if pl.get('judge_model'):
+                print('    判断模型: %s' % pl['judge_model'])
+            if pl.get('should_split'):
+                print('    拆成了 %d 条任务' % len(pl.get('tasks') or []))
+
         print()
         print('  总用时 %.1f 秒' % (result.get('total_seconds') or 0))
 
