@@ -80,16 +80,7 @@ from orch_env import build_env
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 # 能探测的就别写死：解释器和 llm_chat 都从 orch_config 拿
-try:
-    import orch_config as _cfg
-    PY = _cfg.PYTHON
-    LLM = _cfg.LLM_CHAT
-except Exception:
-    import sys as _sys
-    PY = _sys.executable
-    LLM = os.path.join(os.environ.get('DSH_HOME') or
-                       os.path.join(os.path.expanduser('~'), '.dsh'),
-                       'tools', 'llm_chat.py')
+from orch_env import PY, LLM_CHAT
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # 状态面板（可选）—— 写不进去也不影响主流程

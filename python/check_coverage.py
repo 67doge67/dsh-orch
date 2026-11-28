@@ -17,12 +17,7 @@ import sys, io, os, re, json, subprocess
 from orch_env import build_env
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
-try:
-    import orch_config as _cfg
-    PY = _cfg.PYTHON
-except Exception:
-    import sys as _sys
-    PY = _sys.executable
+from orch_env import PY
 
 
 RUNNER = r'''

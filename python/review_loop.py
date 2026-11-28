@@ -15,16 +15,7 @@ from orch_env import build_env
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 # 能探测的就别写死：解释器和 llm_chat 都从 orch_config 拿
-try:
-    import orch_config as _cfg
-    PY = _cfg.PYTHON
-    LLM = _cfg.LLM_CHAT
-except Exception:
-    import sys as _sys
-    PY = _sys.executable
-    LLM = os.path.join(os.environ.get('DSH_HOME') or
-                       os.path.join(os.path.expanduser('~'), '.dsh'),
-                       'tools', 'llm_chat.py')
+from orch_env import PY, LLM_CHAT
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
@@ -74,7 +65,7 @@ def impl_rel_path(impl, lab):
 
 
 
-LLM = os.environ.get('DSH_LLM_CHAT') or LLM
+LLM = os.environ.get('DSH_LLM_CHAT') or LLM_CHAT
 # A/B 迭代的工作目录：环境变量 → 当前工作目录下的 .orch-work
 _HERE = os.path.dirname(os.path.abspath(__file__))
 LAB = os.environ.get('ORCH_LAB') or os.path.join(_HERE, '.orch-work', 'lab')
@@ -85,7 +76,7 @@ import check_impl as _ci
 
 
 def call_model(provider, model, prompt, system=None, max_tokens=2500, tag=''):
-    args = [PY, LLM, '--provider', provider, '--model', model,
+    args = [PY, LLM_CHAT, '--provider', provider, '--model', model,
             '--max-tokens', str(max_tokens), '--json']
     if system:
         args += ['--system', system]

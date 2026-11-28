@@ -197,3 +197,39 @@ def run_command(cmd, cwd, env, timeout, on_shell=None, audit=None):
     p = subprocess.run(argv, shell=False, capture_output=True,
                        cwd=cwd, env=env, timeout=timeout)
     return p.returncode, p.stdout or b'', p.stderr or b'', False
+
+
+# ===========================================================================
+# 解释器和 llm_chat 路径（2026-11-28 从 7 个文件里抽出来）
+#
+# 原来这 7 个文件各写一段 try/except：
+#
+#   A 型（4 个：check_branch / check_coverage / check_impl / judge_discrimination）
+#       try:
+#           import orch_config as _cfg
+#           PY = _cfg.PYTHON
+#       except Exception:
+#           import sys as _sys
+#           PY = _sys.executable
+#
+#   B 型（3 个：orch_agent / orch_deliver / review_loop）
+#       同上 + LLM = _cfg.LLM_CHAT / 自己算 DSH_HOME
+#
+# 现在统一从这里拿。算法和 orch_config 一致：
+#   PY       = sys.executable（本进程的解释器，最可靠）
+#   LLM_CHAT = <DSH_HOME>/tools/llm_chat.py
+# ===========================================================================
+
+import sys as _sys
+
+PY = _sys.executable or 'python'
+
+try:
+    import orch_config as _cfg
+    PY = _cfg.PYTHON or PY
+    LLM_CHAT = _cfg.LLM_CHAT
+except Exception:
+    # orch_config 不在（单独拷某个脚本出去跑的情况）→ 自己算
+    _home = os.environ.get('DSH_HOME') or os.path.join(
+        os.path.expanduser('~'), '.dsh')
+    LLM_CHAT = os.path.join(_home, 'tools', 'llm_chat.py')

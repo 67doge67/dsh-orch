@@ -59,16 +59,7 @@ except Exception:
     UsageTracker = None
 
 # 能探测的就别写死：解释器和 llm_chat 都从 orch_config 拿
-try:
-    import orch_config as _cfg
-    PY = _cfg.PYTHON
-    LLM = _cfg.LLM_CHAT
-except Exception:
-    import sys as _sys
-    PY = _sys.executable
-    LLM = os.path.join(os.environ.get('DSH_HOME') or
-                       os.path.join(os.path.expanduser('~'), '.dsh'),
-                       'tools', 'llm_chat.py')
+from orch_env import PY, LLM_CHAT
 
 # ---------------------------------------------------------------------------
 # 工具定义（OpenAI function-calling 格式）
@@ -252,7 +243,7 @@ def call_llm(provider, model, messages, tools, max_tokens=8000, timeout=600):
             json.dumps(tools, ensure_ascii=False))
 
         p = subprocess.run(
-            [PY, LLM, '--provider', provider, '--model', model,
+            [PY, LLM_CHAT, '--provider', provider, '--model', model,
              '--messages-file', mf, '--tools-file', tf,
              # 自定义模型（界面里加的）需要显式 baseURL
              ] + (['--base', _custom_base_for(provider, model)]
