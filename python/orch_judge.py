@@ -63,16 +63,23 @@ import orch_signals                 # noqa: E402
 # ============================================================
 
 # 候选判断模型（小、快、便宜 —— 评估会议：「judge 用便宜模型，不用贵模型」）
-# 候选判断模型（2026-11-28 改顺序）：
-#   ① deepseek 放第一位 —— 它是当前会话用的 provider，额度最可能有效
-#     （今天踩过：GLM 有 key 但余额不足 → 429）
-#   ② 同一 provider 换模型也算「不同」（评估会议只要求「judge 模型 ≠ 执行模型」，
-#     不要求 provider 不同）
+# 候选判断模型（2026-11-28 实测后定的顺序）
+#
+# 为什么要这个顺序 —— 实测数据（同一天测的）：
+#   qwen:qwen-max          ✓ 能出严格 JSON（7.6 秒）
+#   qwen2:qwen2.5-72b      403 无权限
+#   kimi:moonshot-v1-8k    429 余额不足
+#   glm:glm-4-plus         429 余额不足
+#   deepseek-reasoner      ✗ 输出思考过程，不是 JSON（推理模型不适合结构化输出）
+#   deepseek-chat          和执行模型相同（违反「judge ≠ executor」）
+#
+# 所以：qwen 优先，deepseek-reasoner 排后面（只在别的都不行时试）。
+# 注意：「配了 key」≠「能用」—— 这是今天学到的。
 JUDGE_MODEL_CANDIDATES = (
-    'deepseek:deepseek-reasoner',   # 和执行模型（deepseek-chat）不同
-    'deepseek:deepseek-chat',
+    'qwen:qwen-max',                # 实测能出严格 JSON
     'glm:glm-4-plus',
-    'qwen:qwen-max',
+    'deepseek:deepseek-chat',       # 兜底（可能和执行模型相同，note 里会标）
+    'kimi:moonshot-v1-8k',
 )
 
 
@@ -324,6 +331,188 @@ def call_judge_model(task, signals, rule_plan, judge_model, timeout=120):
 
 
 # ============================================================
+# 判断沉淀库（Step 3）
+# ============================================================
+
+STORE_NAME = 'orch-judgments.jsonl'      # 一行一条，append-only，好审计
+_STORE_MAX = 2000                        # 最多留多少条（防止无限长）
+
+
+def _store_path():
+    """沉淀库放哪：~/.dsh/orch-judgments.jsonl（不进仓库）。"""
+    dsh = os.environ.get('DSH_HOME') or os.path.join(
+        os.path.expanduser('~'), '.dsh')
+    return os.path.join(dsh, STORE_NAME)
+
+
+def record_judgment(signals, plan, outcome=None):
+    """记一条判断。
+
+    为什么要记（评估会议）：
+        「judge 的长期价值是『把自己干掉』」——
+        记够了，高频 pattern 能升格成规则，模型就不用调了。
+
+    参数：
+        outcome: {'status': 'verified_pass'|..., 'kind': '...'} 或 None
+                 （判完之后有了执行结果，可以回来补 —— 这是「judge 准不准」的数据）
+    """
+    import time
+    rec = {
+        'ts': time.strftime('%Y-%m-%dT%H:%M:%S'),
+        'fingerprint': signals.get('project_fingerprint'),
+        'task_class': signals.get('task_class_hint'),
+        'task_class_source': signals.get('task_class_source'),
+        'has_test_cmd': signals.get('has_test_cmd'),
+        'rule_coverage': signals.get('rule_coverage'),
+        'file_exts': (signals.get('file_exts') or [])[:8],
+        'user_keywords': [k.get('class') for k in (signals.get('user_keywords') or [])],
+        # 判断本身
+        'source': plan.get('source'),
+        'confidence': plan.get('confidence'),
+        'judge_model': plan.get('judge_model'),
+        'should_split': plan.get('should_split'),
+        'n_tasks': len(plan.get('tasks') or []),
+        'verify_suggested': plan.get('verify_suggested'),
+        'degraded': bool(plan.get('degraded')),
+        # 结果（可以后补）
+        'outcome': outcome,
+    }
+    p = _store_path()
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with io.open(p, 'a', encoding='utf-8', newline='\n') as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + '\n')
+        _trim_store(p)
+        return True
+    except Exception:
+        return False
+
+
+def _trim_store(path):
+    """库太大就切片（保留最近 _STORE_MAX 条）。"""
+    try:
+        if os.path.getsize(path) < 2 * 1024 * 1024:      # 2MB 以下不管
+            return
+        lines = io.open(path, encoding='utf-8', errors='ignore').readlines()
+        if len(lines) > _STORE_MAX:
+            io.open(path, 'w', encoding='utf-8', newline='\n').write(
+                ''.join(lines[-_STORE_MAX:]))
+    except Exception:
+        pass
+
+
+def lookup_judgment(signals):
+    """查沉淀库：同项目 + 同任务类别 → 历史判断。
+
+    评估会议的用法：
+        「不建缓存：同项目同特征 → 历史判断
+          cached and confidence == 'high' → 直接返回，模型不介入」
+
+    判据（严格，避免误用历史）：
+        · fingerprint 相同（同一个项目）
+        · task_class 相同
+        · 历史判断是 source='model'（规则记的没信息量）
+        · 历史判断的 outcome 是 verified_pass（判对了才有参考价值）
+        · 最近 30 天内的
+    """
+    import time
+    p = _store_path()
+    if not os.path.exists(p):
+        return None
+
+    fp = signals.get('project_fingerprint')
+    cls = signals.get('task_class_hint')
+    if not fp or not cls:
+        return None
+
+    cutoff = time.time() - 30 * 86400
+    best = None
+    try:
+        for line in io.open(p, encoding='utf-8', errors='ignore'):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                r = json.loads(line)
+            except Exception:
+                continue
+            if r.get('fingerprint') != fp:
+                continue
+            if r.get('task_class') != cls:
+                continue
+            if r.get('source') != 'model':
+                continue
+            # outcome 是 verified_pass 才有参考价值
+            oc = r.get('outcome') or {}
+            if (oc.get('status') if isinstance(oc, dict) else None) != 'verified_pass':
+                continue
+            # 30 天内
+            try:
+                ts = time.mktime(time.strptime(r['ts'], '%Y-%m-%dT%H:%M:%S'))
+                if ts < cutoff:
+                    continue
+            except Exception:
+                continue
+            best = r
+    except Exception:
+        return None
+
+    return best
+
+
+def store_stats():
+    """库的统计（多少条、模型介入占比、升级成规则的候选）。"""
+    p = _store_path()
+    if not os.path.exists(p):
+        return {'total': 0, 'by_source': {}, 'by_class': {},
+                'rule_candidates': [], 'model_call_ratio': None}
+
+    total = 0
+    by_source = {}
+    by_class = {}
+    patterns = {}       # (fingerprint, task_class) → {model: n, rules: n}
+
+    for line in io.open(p, encoding='utf-8', errors='ignore'):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            r = json.loads(line)
+        except Exception:
+            continue
+        total += 1
+        src = r.get('source') or '?'
+        by_source[src] = by_source.get(src, 0) + 1
+        cls = r.get('task_class') or '?'
+        by_class[cls] = by_class.get(cls, 0) + 1
+        key = (r.get('fingerprint'), cls)
+        patterns.setdefault(key, {'model': 0, 'rules': 0})
+        if src == 'model':
+            patterns[key]['model'] += 1
+        elif src == 'rules':
+            patterns[key]['rules'] += 1
+
+    # 「可以升格成规则」的候选：同项目同类别，规则命中 >= 3 次且模型也 >= 3 次
+    # （说明这类任务规则已经能稳定处理，模型可以退场）
+    cands = []
+    for (fp, cls), c in patterns.items():
+        if c['rules'] >= 3 and c['model'] >= 3:
+            cands.append({'fingerprint': fp, 'task_class': cls,
+                          'rules_hits': c['rules'], 'model_hits': c['model']})
+
+    model_n = by_source.get('model', 0)
+    return {
+        'total': total,
+        'by_source': by_source,
+        'by_class': by_class,
+        'rule_candidates': cands[:10],
+        # 核心 KPI：「模型介入占比」应该逐月下降
+        'model_call_ratio': round(model_n / total, 3) if total else None,
+    }
+
+
+
+# ============================================================
 # 合并 + 主入口
 # ============================================================
 
@@ -389,11 +578,26 @@ def judge_or_fallback(task, workdir, user_hint='', judge_model=None,
     signals = orch_signals.extract_signals(task, workdir, user_hint)
     rule_plan = rules_to_plan(signals)
 
+    # ② 先查判断沉淀库（Step 3）
+    #    评估会议：「同项目同特征 → 历史判断，直接返回，模型不介入」
+    cached = lookup_judgment(signals)
+    if cached:
+        out = dict(rule_plan)
+        out['source'] = 'cached'
+        out['cached_at'] = cached.get('ts')
+        out['cached_from'] = cached.get('judge_model')
+        out['skipped_model_reason'] = (
+            '命中沉淀库（同项目同类别，过去判对过 %s 次）—— 模型不介入'
+            % cached.get('ts', '?'))
+        out['confidence'] = 'high'
+        return out
+
     # ③ 规则全包 → 模型不碰
     if signals.get('rule_coverage') == 'full':
         out = dict(rule_plan)
         out['skipped_model_reason'] = (
             '规则已全覆盖（有明确任务类别 + 有测试命令），模型不介入')
+        record_judgment(signals, out)     # 记一条（来源 rules）
         return out
 
     # 决定用哪个判断模型（必须 ≠ 执行模型）
@@ -418,11 +622,13 @@ def judge_or_fallback(task, workdir, user_hint='', judge_model=None,
         out['degraded_reason'] = err
         out['judge_model'] = judge_model
         out['judge_model_note'] = note
+        record_judgment(signals, out)     # 降级也记（知道哪个模型不行）
         return out
 
     plan = merge_plans(rule_plan, data, judge_model)
     plan['judge_model_note'] = note
     plan['signals'] = signals
+    record_judgment(signals, plan)        # 记一条（来源 model）
     return plan
 
 
@@ -442,7 +648,34 @@ def main():
                     help='执行模型（用来确保 judge ≠ executor）')
     ap.add_argument('--timeout', type=int, default=120)
     ap.add_argument('--json', action='store_true')
+    ap.add_argument('--stats', action='store_true',
+                    help='看沉淀库统计（模型介入占比 = judge 的核心 KPI）')
     a = ap.parse_args()
+
+    if a.stats:
+        st = store_stats()
+        if a.json:
+            print(json.dumps(st, ensure_ascii=False, indent=2))
+        else:
+            print('=' * 66)
+            print(' 判断沉淀库统计')
+            print('=' * 66)
+            print('  总条数: %d' % st['total'])
+            print('  按来源: %s' % json.dumps(st['by_source'], ensure_ascii=False))
+            print('  按类别: %s' % json.dumps(st['by_class'], ensure_ascii=False))
+            ratio = st['model_call_ratio']
+            if ratio is None:
+                print('  模型介入占比: （还没有数据）')
+            else:
+                print('  模型介入占比: %.1f%%  ← 这个数应该逐月下降' % (ratio * 100))
+            if st['rule_candidates']:
+                print()
+                print('  可以升格成规则的 pattern:')
+                for c in st['rule_candidates'][:5]:
+                    print('    %s / %s（规则命中 %d 次，模型也判过 %d 次）'
+                          % (c['fingerprint'], c['task_class'],
+                             c['rules_hits'], c['model_hits']))
+        return 0
 
     plan = judge_or_fallback(
         a.task, a.workdir, a.hint,
@@ -488,6 +721,8 @@ def main():
             print()
             print('  验证建议（judge 建议的，不是实际跑的）:')
             print('    %s' % plan['verify_suggested'])
+        print()
+        print('  （库文件: %s）' % _store_path())
 
     return 0
 
