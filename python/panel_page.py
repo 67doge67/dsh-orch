@@ -286,7 +286,11 @@ PAGE = r'''<!DOCTYPE html>
     <div class="sub" style="margin-bottom:12px">
       岗位是固定的，坐这个岗位的人可以随时换。换完立刻生效，不用重启。
     </div>
-    <div id="slots-list"></div>
+    <!-- 全局唯一的模型下拉选项（2026-11-28）：
+         原来它被放进了每个 slot 的模板里 → 有 N 个槽位就生成 N 个
+         同 id="model-options" 的 datalist。HTML 不允许重复 ID，
+         浏览器只认第一个 —— 表现就是「下拉里只有一个选项」。 -->
+      <div id="slots-list"></div>
   </div>
 
   <!-- ===== 用量页 ===== -->
@@ -612,7 +616,7 @@ async function loadSlots() {
 }
 
 function renderSlots(slots) {
-  // ★ 2026-11-28 加：把「已登记的模型」填进 datalist（府主的需求）
+  // ★ 2026-11-28 加：把「已登记的模型」填进 select（府主的需求）
   //
   //   数据来源：/api/models 的 data.known = [{provider, model, name}, ...]
   //   选项 value 用 `provider:model` —— 明确无歧义，splitModel 能直接解析。
@@ -623,27 +627,54 @@ function renderSlots(slots) {
   //     builtin 只是「这个 provider 支持哪些接口」，不代表他填了 key。
   //     选项里混进一堆没 key 的模型，选了就报错，反而更糟。
   async function fillModelOptions() {
-    const dl = document.getElementById('model-options');
-    if (!dl) return;
+    // 填所有 slot 的 select（每个卡的 select 内容一样，但当前值不同）
+    let known = [];
     try {
       const r = await fetch('/api/models');
       const j = await r.json();
-      const known = (j && j.data && j.data.known) || [];
-      if (!known.length) {
-        dl.innerHTML = '';
-        return;
-      }
-      dl.innerHTML = known.map(m => {
-        const id = (m.provider ? m.provider + ':' : '') + (m.model || '');
-        const label = m.name || id;
-        // value 是真正要保存的字符串；label 是下拉里显示的名字
-        return `<option value="${esc(id)}">${esc(label)}</option>`;
-      }).join('');
+      known = (j && j.data && j.data.known) || [];
     } catch (e) {
-      // 拿不到就留空 —— input 仍然能手填，不影响使用
-      dl.innerHTML = '';
+      known = [];   // 拿不到就只留「手动输入」，不阻断
     }
+
+    document.querySelectorAll('[data-slot-select]').forEach(sel => {
+      const name = sel.getAttribute('data-slot-select');
+      const inp = document.querySelector('[data-slot-input="' + name + '"]');
+      const cur = inp ? (inp.value || '').trim() : '';
+
+      const opts = [];
+      // 当前值不在 known 里 → 先放一个「当前值」选项（老配置不丢）
+      const ids = known.map(m => ((m.provider ? m.provider + ':' : '')
+                                  + (m.model || '')));
+      if (cur && ids.indexOf(cur) < 0) {
+        opts.push('<option value="' + esc(cur) + '">' + esc(cur)
+                  + '（当前，未登记）</option>');
+      }
+      for (const m of known) {
+        const id = ((m.provider ? m.provider + ':' : '') + (m.model || ''));
+        const label = m.name || id;
+        opts.push('<option value="' + esc(id) + '">' + esc(label)
+                  + '  ·  ' + esc(id) + '</option>');
+      }
+      // 最后一个：手动输入
+      opts.push('<option value="__manual__">✏️ 手动输入…</option>');
+      sel.innerHTML = opts.join('');
+      // 选中当前值
+      sel.value = cur && ids.indexOf(cur) >= 0 ? cur : (cur || '__manual__');
+
+      // 选了「手动输入」→ 显示输入框并聚焦
+      sel.addEventListener('change', () => {
+        if (sel.value === '__manual__') {
+          if (inp) { inp.style.display = ''; inp.focus(); }
+        } else {
+          if (inp) { inp.style.display = 'none'; inp.value = sel.value; }
+        }
+      });
+      // 初始化：如果是手动模式就显示输入框
+      if (sel.value === '__manual__' && inp) inp.style.display = '';
+    });
   }
+
 
   const box = document.getElementById('slots-list');
   const names = Object.keys(slots);
@@ -666,12 +697,27 @@ function renderSlots(slots) {
                · 下拉能选（选项 = /api/models 的 known，即他自己登记过的模型）
                · 同时**仍然能手填**（想临时试一个没登记过的模型时不用先去登记）
                · 原来的值如果不在列表里，会原样显示，不会丢 -->
+        <!-- ★ 2026-11-28 改（府主：「为什么只有一个选项」）：
+             原来用 input + datalist —— 那是**输入提示**，不是选择列表。
+             浏览器行为：输入框里有值时，下拉只显示**包含该文本**的选项
+             → 当前值是 gpt-6.1-sol，下拉里就只剩 gpt-6.1-sol 一个。
+            （数据是好的，9 个 option 都生成了 —— 是 datalist 的语义不对）
+
+             现在改成 select：
+               · 点开就是全部已登记模型（真正的「选择题」）
+               · 最后一个选项是「✏️ 手动输入…」—— 选中后出现输入框，
+                 想临时试一个没登记的模型仍然可以
+               · 当前值如果不在列表里（老配置），会作为第一个选项保留，不丢 -->
+        <select data-slot-select="${esc(n)}"
+                style="background:#12151c;border:1px solid #2a2f3a;border-radius:6px;
+                       padding:6px 10px;color:#e6e9ef;font:13px monospace;min-width:220px">
+        </select>
         <input data-slot-input="${esc(n)}" value="${esc(s.model || '')}"
-               list="model-options" placeholder="选一个，或直接打字"
+               placeholder="手动输入 provider:model"
                autocomplete="off"
-               style="background:#12151c;border:1px solid #2a2f3a;border-radius:6px;
-                      padding:6px 10px;color:#e6e9ef;font:13px monospace;min-width:220px">
-        <datalist id="model-options"></datalist>
+               style="display:none;background:#12151c;border:1px solid #2a2f3a;
+                      border-radius:6px;padding:6px 10px;color:#e6e9ef;
+                      font:13px monospace;min-width:220px">
         <button class="btn small" data-slot-save="${esc(n)}">换人</button>
         <span data-slot-msg="${esc(n)}" style="font-size:11px;color:#5a6273"></span>
       </div>
@@ -690,7 +736,10 @@ function renderSlots(slots) {
       const n = btn.getAttribute('data-slot-save');
       const inp = box.querySelector(`[data-slot-input="${n}"]`);
       const msg = box.querySelector(`[data-slot-msg="${n}"]`);
-      const model = (inp.value || '').trim();
+      const sel = box.querySelector(`[data-slot-select="${n}"]`);
+      const model = (sel && sel.value && sel.value !== '__manual__')
+        ? sel.value.trim()
+        : (inp.value || '').trim();
       if (!model) { msg.textContent = '不能为空'; return; }
       btn.disabled = true;
       try {
