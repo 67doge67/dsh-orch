@@ -418,7 +418,20 @@ async function discoverPanelUrl() {
           fab.style.right = Math.min(r, window.innerWidth - 80) + 'px'
           fab.style.bottom = Math.min(b, window.innerHeight - 40) + 'px'
         })
-        console.log('[dsh-orch] 编排面板入口已挂载（端口 8765）')
+        // 2026-11-28 修（评测 ⑦ 的尾巴）：
+        // 原来这条写死「端口 8765」，但面板被占时会 +1。
+        // 日志撒谎比不打印更糟 —— 用户看到「8765」会以为那就是实际端口。
+        // 改成：先探一次，探到就报实际端口，探不到就说「还没探到」。
+        discoverPanelUrl().then((found) => {
+          if (found) {
+            console.log('[dsh-orch] 编排面板入口已挂载（实际端口 '
+                        + new URL(found).port + '）')
+          } else {
+            console.log('[dsh-orch] 编排面板入口已挂载（面板服务还没起来，'
+                        + '点开时会自动探测 ' + PANEL_PORT_CANDIDATES.join('/')
+                        + '）')
+          }
+        })
       }
 
       return {
