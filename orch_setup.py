@@ -720,7 +720,61 @@ def do_remove_bundles(dsh, prof):
     return True
 
 
+def deploy_llm_chat_adapter(dsh, dry=False):
+    """把插件自带的 LLM 适配器部署到 <DSH_HOME>/tools/llm_chat.py。
+
+    ★ 2026-11-28 加（外部评审指出的最大劝退点）：
+      评审原话：
+        「一个需要用户先读懂并手搓 30 行适配器才能跑起来的插件，
+          实际上没有『一条命令安装』。
+          你已经打包了 llm_chat_default.py，那就别犹豫：
+          安装时如果没有 ~/.dsh/tools/llm_chat.py，
+          orch_setup.py --install 自动把 default 拷过去。」
+        「『不打包是因为它要读你的 key』这个理由站不住 ——
+          default 版本本来就是从 ~/.dsh/.credentials.yaml 读 key，拷过去一模一样。」
+
+      所以：**不覆盖**（用户已有的优先），**只在缺失时部署**。
+
+    返回 (状态, 说明)。状态：'deployed' / 'exists' / 'missing_source' / 'failed'
+    """
+    dst = os.path.join(dsh, 'tools', 'llm_chat.py')
+    if os.path.exists(dst):
+        return 'exists', dst
+
+    src_file = os.path.join(HERE, 'python', 'llm_chat_default.py')
+    if not os.path.exists(src_file):
+        return 'missing_source', src_file
+
+    if dry:
+        return 'deployed', '%s（dry-run，没真拷）' % dst
+
+    try:
+        tdir = os.path.dirname(dst)
+        if not os.path.isdir(tdir):
+            os.makedirs(tdir)
+        # 逐字节拷（不用 shutil.copy2：保留内容，不要原文件的 mtime 之类）
+        data = io.open(src_file, 'rb').read()
+        io.open(dst, 'wb').write(data)
+        return 'deployed', dst
+    except Exception as e:
+        return 'failed', '%s（%s）' % (dst, str(e)[:100])
+
+
 def do_install(dsh, profiles, target_profile=None):
+    # ── LLM 适配器：缺失就自动部署（2026-11-28，外部评审指出的最大劝退点）──
+    #    不覆盖用户已有的 —— 只在 <DSH_HOME>/tools/llm_chat.py 不存在时拷贝
+    _st, _msg = deploy_llm_chat_adapter(dsh)
+    if _st == 'deployed':
+        print('  ✓ LLM 适配器已部署：%s' % _msg)
+        print('    （插件自带的那个，只支持 OpenAI 兼容接口；'
+              '要别的协议就换掉它）')
+    elif _st == 'exists':
+        print('  · LLM 适配器已存在，不覆盖：%s' % _msg)
+    elif _st == 'missing_source':
+        print('  ⚠ 插件里找不到 python/llm_chat_default.py（%s）' % _msg)
+    else:
+        print('  ⚠ LLM 适配器部署失败：%s' % _msg)
+
     """建链接（只做这一件事）"""
     head('安装')
 
