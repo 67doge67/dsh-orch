@@ -18,7 +18,7 @@ r"""orch_livecheck.py —— 真的起一个隔离 DSH，验插件装完能不�
     ④ 断言：
        · boot.log 里有 `dsh web: http://.../?token=...`（DSH 起来了）
        · boot.log 里没有 dsh-orch 相关的 error（插件没抛错）
-       · HTTP 200（服务能响应）
+       · （**不验证** apply() 和工具注册 —— 那两件由 orch_live.py 验）
     ⑤ 三态：PASS / FAIL / UNKNOWN
 
 ★ 诚实的边界（这是架构决定的上限，写在这里不让后来人以为它验证了更多）：
@@ -377,7 +377,7 @@ def run_live(timeout=90, keep=False):
     """起隔离 DSH 验一遍。返回 (verdict, details)。"""
     details = {
         'node': None, 'dsh_bin': None, 'home': None, 'port': None,
-        'boot_log': [], 'errors': [], 'http_status': None, 'install_output': None, 'dump_output': None,
+        'boot_log': [], 'errors': [], 'install_output': None, 'dump_output': None,
         'elapsed': None,
     }
     t0 = time.time()
@@ -401,7 +401,6 @@ def run_live(timeout=90, keep=False):
     port = free_port()
     details['port'] = port
 
-    proc = None
     try:
         make_profile(home)
 
@@ -456,16 +455,9 @@ def run_live(timeout=90, keep=False):
             reason='DSH 解析出的配置里有 `- id: %s`，且没有错误' % PKG_NAME)
 
     finally:
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=10)
-            except Exception:
-                try:
-                    subprocess.run(['taskkill', '/PID', str(proc.pid),
-                                    '/T', '/F'], capture_output=True, timeout=10)
-                except Exception:
-                    pass
+        # 2026-11-28 删：这里原来有一段 `if proc is not None: proc.terminate()`
+        #   —— 但 proc 从头到尾都是 None（这个脚本**不起进程**），那是死代码。
+        #   外部评审的原话：「proc 从声明到 finally 恒为 None」。
         if not keep:
             shutil.rmtree(home, ignore_errors=True)
 
@@ -490,7 +482,7 @@ def main():
         print('  原因: %s' % det.get('reason', ''))
         print()
         print('  细节:')
-        for k in ('node', 'dsh_bin', 'home', 'port', 'http_status', 'elapsed'):
+        for k in ('node', 'dsh_bin', 'home', 'port', 'elapsed'):
             if det.get(k):
                 print('    %-12s %s' % (k, str(det[k])[:90]))
         if det.get('errors'):
@@ -499,9 +491,12 @@ def main():
             for e in det['errors']:
                 print('    %s' % e[:100])
         print()
-        print('  ⚠ 这条自检能验证：进程能起、插件没报错、HTTP 200')
-        print('    不能验证：工具真的能被调用（DSH 的工具列表走 WebSocket/RPC，')
-        print('    没有 REST 端点；再往下就不是自检的范围了）')
+        print('  ⚠ 它只能验证一件事：**DSH 配置层会不会把 dsh-orch 纳入组合配置**')
+        print('    （即：`dsh --dump-config` 的输出里有 `- id: dsh-orch` 且没报错）')
+        print()
+        print('    它**不验证**：进程能起、HTTP 能响应、插件运行时报错、apply() 成功、工具注册上了。')
+        print('    `--dump-config` 只组合配置，**不执行 apply()** —— 所以注册阶段的错它看不见。')
+        print('    那些由 orch_live.py 验（真 import + 跑 apply() + 断言工具数）。')
 
     # 退出码：PASS=0 FAIL=1 UNKNOWN=2
     return {'PASS': 0, 'FAIL': 1, 'UNKNOWN': 2}.get(verdict, 2)
