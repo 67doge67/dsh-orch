@@ -25,6 +25,42 @@ orch_deliver(task, verify)
 > 这一版是**一条流水线**（提交一个申请，它自己走完）。
 
 
+## 3 分钟跑通
+
+```bash
+# ① 装（就一个硬依赖）
+pip install pyyaml
+
+# ② 拿到代码
+git clone https://github.com/67doge67/dsh-orch.git
+cd dsh-orch
+
+# ③ 装进 DSH（会自动部署 LLM 适配器到 ~/.dsh/tools/llm_chat.py）
+python orch_setup.py --install --fill
+```
+
+```bash
+# ④ 告诉它怎么连模型（必做，二选一）
+set DSH_LLM_BASE=https://你的服务/v1       # 自带适配器只支持 OpenAI 兼容
+# 或者：放一个自己的 ~/.dsh/tools/llm_chat.py（支持任何协议）
+
+# ⑤ 写一个「能失败」的验收脚本（放在 workdir 外面）
+#    —— 这一步决定这套东西有没有用，详见下面「⚠ 前提」
+```
+
+**然后在 DSH 里说一句话就行：**
+
+> 用 orch_deliver 把 X 做成 Y，验收跑 `python D:/checks/v.py D:/work/out`
+
+**装完想确认真的装上了：**
+
+```bash
+python orch_live.py        # 四层检查：装没装对 / 代码能不能跑 / 启动有没有错 / 用的是哪个目录
+```
+
+看到 `apply() 能跑通` 是 ✓ 就成了。
+
+
 ## 它解决什么问题
 
 ```
@@ -169,15 +205,23 @@ python llm_chat.py --provider deepseek --model deepseek-chat \
 这个映射**不预设**（provider 名各机器不同，尤其中转站）—— 你在
 `~/.dsh/orch-config.json` 里填一次：
 
-```json
-{
-  "providerAliases": {
-    "gpt": "mfopenai",
-    "claude": "mfclaude",
-    "default": "mfopenai"
-  }
-}
+**三条路，认领一条抄进 `~/.dsh/orch-config.json`：**
+
+```jsonc
+// 路 A：直连官方（openai / anthropic 官方 API）
+{ "providerAliases": { "gpt": "openai", "claude": "anthropic" } }
+
+// 路 B：走中转站（provider 名是你中转站自己的命名）
+{ "providerAliases": { "gpt": "mfopenai", "claude": "mfclaude", "default": "mfopenai" } }
+
+// 路 C：只有一个 provider，全都走它
+{ "providerAliases": { "default": "你的provider名" } }
 ```
+
+★ **为什么不像别的工具那样内置一个「gpt → openai」的默认值**：
+走中转站的人（`gpt` 实际该送 `mfopenai`）会撞上「模型不存在」，
+而那个报错看不出是 provider 猜错了。
+**宁可让你认领一条路，也不猜一个对你可能是错的默认。**
 
 | 键 | 什么时候用 |
 |---|---|
