@@ -237,6 +237,45 @@ def pid_alive(pid):
         return True
 
 
+MAX_UNREAD_KEEP = 100   # 未读记录最多保留这么多（防止无限增长）
+
+
+def _trim_finished(d):
+    """截断 finished_recent —— **优先保留未读的**。
+
+    ★ 为什么需要（2026-11-29，府主担心的事被复现了）：
+      原来三处都写 `d['finished_recent'][:MAX_FINISHED]`（20 条）。
+      于是：**用户一直不看 → 完成超过 20 个 → 最早的未读记录被挤掉**
+      → `/ping` 的 unseen_done 卡在 20，甚至**减少**。
+
+      实测：造 23 个未读 → unseen_done 只数到 20。
+
+    ★ 府主的要求：「它会一直留着，直到被人点进去看」——
+      所以未读的**不能**因为「更早」而被扔掉。
+
+    ★ 现在的策略：
+      · 未读：最多保留 MAX_UNREAD_KEEP（100）条 —— 防止无限增长
+      · 已读：最多 MAX_FINISHED（20）条 —— 历史够用就行
+      · 未读在前、已读在后（顺序不影响 count_unseen_done，它靠 ended 比较）
+    """
+    last = d.get('last_seen_at') or ''
+    rows = d.get('finished_recent') or []
+    unread = []
+    read = []
+    for t in rows:
+        if not isinstance(t, dict):
+            continue
+        ended = t.get('ended') or ''
+        if ended and ended > last:
+            unread.append(t)
+        else:
+            read.append(t)
+    # 未读按时间倒序（最新的在前），保留前 N
+    unread.sort(key=lambda x: x.get('ended') or '', reverse=True)
+    d['finished_recent'] = unread[:MAX_UNREAD_KEEP] + read[:MAX_FINISHED]
+    return d
+
+
 def count_unseen_done():
     """有多少个任务「完成了但用户还没看过」。
 
@@ -401,7 +440,7 @@ def cleanup_abandoned(max_age_seconds=0, true_grace=60):
             n_abandoned += 1
         if n_abandoned:
             # 只保留最近 MAX_FINISHED 条
-            d['finished_recent'] = d['finished_recent'][:MAX_FINISHED]
+            _trim_finished(d)
             ok = _write(d)
         else:
             ok = True
@@ -583,7 +622,7 @@ def finish(tid, status, tokens_in=None, tokens_out=None, note_text=''):
     except Exception:
         t['seconds'] = None
     d['finished_recent'].insert(0, t)
-    d['finished_recent'] = d['finished_recent'][:MAX_FINISHED]
+    _trim_finished(d)
     return _write(d)
 
 
@@ -614,7 +653,7 @@ def cleanup_stale(max_age_seconds=7200):
                 import sys as _s
                 _s.stderr.write('[orch_status] 清理时跳过一条坏记录 %s（%s）\n'
                                 % (tid, str(_e)[:60]))
-        d['finished_recent'] = d['finished_recent'][:MAX_FINISHED]
+        _trim_finished(d)
         if changed:
             _write(d)
     return changed
