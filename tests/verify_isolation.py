@@ -225,7 +225,7 @@ def run_all():
         #   超时 3 秒杀父进程后，8 秒时标记文件出现了 → 孙进程活着。
         #   修法：Popen + CREATE_NEW_PROCESS_GROUP + 超时 taskkill /F /T。
         #
-        # 只做 Windows（府主 2026-11-28：「我们就只弄在 windows 系统里面呗」）。
+        # 只做 Windows（67doge67 2026-11-28：「我们就只弄在 windows 系统里面呗」）。
         # 非 Windows 上这条会跳过（明确说「没测成」，不报通过）。
         if os.name != 'nt':
             add('超时后进程树被杀（孙进程不残留）', True,

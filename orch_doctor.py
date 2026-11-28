@@ -146,7 +146,7 @@ def _run_py_test(rel_path, label, cat, timeout=300, quick=False):
 def check_readme(quick=False):
     """跑 tests/readme_check.py，验「README 里的声明和实际一致」。
 
-    ★ 为什么加这条（府主的原话）：
+    ★ 为什么加这条（67doge67的原话）：
         「上一次就是因为。我们实际有 11 个，但是 readme 里面只有 10 个。」
       这不是一次性问题 —— 每次改代码（拆文件、加测试、改行数）
       README 就可能悄悄过期，而且没人会去核对。

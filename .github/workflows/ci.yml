@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 2026-11-28 瘦身（府主：「我们就只弄在 windows 系统里面呗」）
+        # 2026-11-28 瘦身（67doge67：「我们就只弄在 windows 系统里面呗」）
         # 原来 2 os × 2 node × 3 python = 12 job，现在 1×2×2 = 4 job
         os: [windows-latest]
         node: ['20', '22']
