@@ -106,6 +106,65 @@ def get_dsh_home():
 # ============================================================
 # ① 安装链路
 # ============================================================
+
+
+# ============================================================
+# ⓪ 工具实际调用的是哪个 python 目录（2026-11-28 加）
+# ============================================================
+def check_orch_dir(dsh):
+    """DSH 调 orch_* 工具时，用的是哪个 python 目录。
+
+    为什么加这条（2026-11-28 凌晨，用户重启后我发现的）：
+        11 个工具全都加载成功了，看起来一切正常。
+        但实际上每个工具调的是 ~/.dsh/orch-config.json 里
+        paths.orchestrator 指向的目录（这台机器上是旧目录
+        D:\\VerityCompat\\tmp\\orchestrator）。
+
+        结果：lib/index.js 的改动生效了（那才是插件本体），
+              但所有 python 脚本的改动**全部没生效** ——
+              orch_route 还返回旧注册表的私有模型名。
+
+        **这比「工具不在」更隐蔽，因为看起来一切都对。**
+
+    判据：paths.orchestrator 必须是 None（走插件自身位置推断），
+          或者指向本插件目录。指向别的目录就是「跑的是旧代码」。
+    """
+    cfg = os.path.join(dsh, 'orch-config.json')
+    orch_dir_setting = None
+    if os.path.exists(cfg):
+        try:
+            d = json.loads(io.open(cfg, encoding='utf-8').read())
+            orch_dir_setting = (d.get('paths') or {}).get('orchestrator')
+        except Exception:
+            pass
+
+    env_dir = os.environ.get('DSH_ORCH_DIR')
+
+    actual = None
+    if env_dir:
+        actual = env_dir
+        source = 'DSH_ORCH_DIR 环境变量'
+    elif orch_dir_setting:
+        actual = orch_dir_setting
+        source = '~/.dsh/orch-config.json 的 paths.orchestrator'
+    else:
+        actual = HERE
+        source = '插件自身位置（正确）'
+
+    if actual and os.path.realpath(actual) == os.path.realpath(HERE):
+        add('工具调用的是本插件目录', True, source)
+        return
+
+    # 不是本插件目录 → 检查它是不是指向别处
+    exists = os.path.exists(actual) if actual else False
+    add('工具调用的是本插件目录', False,
+        '实际指向 %s（%s，目录%s存在）' % (actual, source,
+                                          '' if exists else '不'),
+        '改 ~/.dsh/orch-config.json：把 paths.orchestrator 设成 null，'
+        '然后重启 DSH。（这样会走「插件自身位置」推断，指向本插件）'
+        ' ⚠ 不修的话：工具能用，但跑的是那个目录里的旧 python 脚本')
+
+
 def check_install(dsh):
     head('① 安装链路（junction + bundles 两个都要）')
 
@@ -375,6 +434,7 @@ def main():
             print((r.stdout or b'').decode('utf-8', 'replace')[-800:])
             return 1
 
+    check_orch_dir(dsh)
     profiles = check_install(dsh)
     check_module_load()
     check_boot_log(dsh)
