@@ -463,6 +463,35 @@ class Handler(BaseHTTPRequestHandler):
             self._json({'ok': False, 'msg': '内部错误: %s' % str(e)[:120]}, 500)
 
     def do_GET(self):
+        # ===================================================================
+        # /ping —— 不需要 token 的存活探测（2026-11-28 加）
+        #
+        # 为什么需要它（这是个真 bug，评审指出的「端口对不上」下面是更深的坑）：
+        #   client.js 原来探 `/api/status`，但 `/api/` 一律要 X-Orch-Token
+        #   → 不带 token 拿到 401
+        #   → client 的 `if (r.ok)` 对 401 是 false
+        #   → **探测永远失败**，前端一直显示「面板好像没起来」
+        #   → 而面板其实好好跑着（本地实测：/api/status 返回 401，
+        #     但 / 返回 200）
+        #
+        # 所以给一个「只要能连通就回 200」的端点。它**故意不含任何数据**，
+        # 只回 {ok, port}，所以不需要 token（没有信息可泄露）。
+        # ===================================================================
+        if self.path.split('?')[0] == '/ping':
+            try:
+                _body = json.dumps(
+                    {'ok': True, 'port': self.server.server_address[1]},
+                    ensure_ascii=False).encode('utf-8')
+            except Exception:
+                _body = b'{"ok": true}'
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Content-Length', str(len(_body)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            self.wfile.write(_body)
+            return
+
         # /api/ 一律要 token —— 这条挡住 DNS rebinding 的 GET 读取
         # （页面本身 GET / 不要 token，因为它只在本机可达，token 嵌在 HTML 里）
         if self.path.startswith('/api/') and not self._token_ok():

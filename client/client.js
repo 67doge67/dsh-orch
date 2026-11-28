@@ -36,21 +36,60 @@
 // 现在：先试 8765，不通就往后再试几个。
 // 探测是异步的，所以先给一个「默认值」，探测成功后更新。
 let PANEL_URL = 'http://127.0.0.1:8765/'
-const PANEL_PORT_CANDIDATES = [8765, 8766, 8767, 8768, 8769]
+
+// 探测端口范围（2026-11-28 改）：
+//   ① 原来只探 8765-8769 五个 —— 要是都被占就瞎了
+//   ② 原来探的是 `/api/status`，但它**要 token** → 401 → `r.ok` 是 false
+//      → **探测永远失败**，前端一直显示「面板好像没起来」（真 bug）
+//   现在：探 `/ping`（免 token，只回 {ok,port}），范围放宽到 8765-8800
+const PANEL_PORT_FROM = 8765
+const PANEL_PORT_TO = 8800
+const PANEL_PORT_CANDIDATES = (function () {
+  const a = []
+  for (let p = PANEL_PORT_FROM; p <= PANEL_PORT_TO; p++) a.push(p)
+  return a
+})()
+
+// 支持用户显式指定（比如面板用 --port 9000 起的）：
+//   localStorage 里写 dsh.orch.panel.url = 'http://127.0.0.1:9000/'
+function userPanelUrl() {
+  try {
+    const v = window.localStorage.getItem('dsh.orch.panel.url')
+    if (v && /^https?:\/\//.test(v)) {
+      return v.endsWith('/') ? v : v + '/'
+    }
+  } catch (e) { /* localStorage 不可用就忽略 */ }
+  return null
+}
 
 async function discoverPanelUrl() {
-  for (const p of PANEL_PORT_CANDIDATES) {
-    const u = 'http://127.0.0.1:' + p + '/'
+  // ① 用户显式指定的先试
+  const forced = userPanelUrl()
+  if (forced) {
     try {
-      const r = await fetch(u + 'api/status', {
-        cache: 'no-store',
-        signal: AbortSignal.timeout(1200),
+      const r = await fetch(forced + 'ping', {
+        cache: 'no-store', signal: AbortSignal.timeout(1500),
       })
-      if (r.ok) {
-        PANEL_URL = u
-        return u
-      }
-    } catch (e) { /* 这个端口没有，试下一个 */ }
+      if (r.ok) { PANEL_URL = forced; return forced }
+    } catch (e) { /* 指定的不通，继续扫 */ }
+  }
+  // ② 扫端口（并发扫，不然 36 个端口串行要几十秒）
+  const results = await Promise.all(PANEL_PORT_CANDIDATES.map(
+    async function (p) {
+      const u = 'http://127.0.0.1:' + p + '/'
+      try {
+        const r = await fetch(u + 'ping', {
+          cache: 'no-store', signal: AbortSignal.timeout(700),
+        })
+        if (r.ok) return u
+      } catch (e) { /* 这个端口没有 */ }
+      return null
+    }))
+  for (let i = 0; i < results.length; i++) {
+    if (results[i]) {
+      PANEL_URL = results[i]
+      return results[i]
+    }
   }
   return null
 }
