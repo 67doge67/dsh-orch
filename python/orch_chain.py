@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-r"""orch_chain.py —— 事件链（Step 1：只串 route + agent）
+r"""orch_chain.py —— 事件链：一条完整的「派活 → 验收 → 判定」
 
 为什么有这个文件（2026-11-28，评估会议的原话）：
 
@@ -9,28 +9,37 @@ r"""orch_chain.py —— 事件链（Step 1：只串 route + agent）
 
 所以：
     lib/index.js   壳（注册工具、转发参数）
-    orch_chain.py  链（编排：选模型 → 派活 → 验收 → 判定）
+    orch_chain.py  链（编排）
     其他脚本       零件（route / agent / deliver 的实现）
 
-⚠ Step 1 只做「选模型 → 派活」，不接 check。
-   check（三态判定）是 Step 2 的事 ——
-   评估会议说「check 是链的返回值，不是链的环节」。
+⚠ 这个文件是 orch_deliver.py 的「等价重写 + 结构化过程记录」。
+   不是精简版 —— 功能必须完全对齐：
+     · 三态判定（verified_pass / verified_fail / unverified）
+     · 失败换模型重试（--fallback-model / --max-attempts）
+     · 防篡改（跑前/验收前/跑后三次核哈希）
+     · 真项目检查（looks_like_real_repo）
+     · 失败信息带给第二轮（不然第二轮是「再猜一次」不是「修复」）
 
-返回结构（评估会议给的）：
+   和 orch_deliver.py 的唯一区别：返回里多了 chain 数组（每一步的过程记录）。
+
+返回结构（评估会议定的）：
 
     {
-      "status": "unverified",
+      "status": "verified_fail",
       "chain": [
-        {"step": "route", "ok": true, "model": "deepseek:deepseek-chat"},
-        {"step": "agent", "ok": true, "elapsed": 12.3}
+        {"step": "route",  "ok": true,  "model": "..."},
+        {"step": "agent",  "ok": true,  "elapsed": 12.3, "rounds": 8},
+        {"step": "check",  "ok": false, "kind": "work_wrong", "exit_code": 1},
+        {"step": "agent",  "ok": true,  "elapsed": 9.1, "model": "..."},   ← 重试
+        {"step": "check",  "ok": true,  "kind": null}                       ← 通过
       ],
-      "verdict": "..."
+      "verdict": "升级后通过",
+      "escalated": true
     }
 
 用法：
-    python orch_chain.py --task "写一个 calc.py" --workdir D:/work/calc
-    python orch_chain.py --task "..." --workdir ... --model deepseek:deepseek-chat
-    python orch_chain.py --task "..." --workdir ... --json
+    python orch_chain.py --task "写 calc.py" --workdir D:/work \
+        --verify '["python","D:/checks/verify.py","D:/work"]'
 """
 
 import argparse
@@ -45,48 +54,72 @@ sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-# ---- 零件（import，不是 subprocess 调脚本）----
-# Step 0 已验证：这 5 个模块都能 import，零副作用
-import orch_config as _cfg        # noqa: E402
-import orch_route                 # noqa: E402
-import orch_deliver as _deliver   # noqa: E402
+# ---- 零件（import，不是 subprocess 调脚本；Step 0 验证过零副作用）----
+import orch_config as _cfg                       # noqa: E402
+import orch_route                                # noqa: E402
+import orch_deliver as _deliver                  # noqa: E402
 
 
 # ============================================================
-# 链的环节
+# 从 orch_deliver 借来的常量（保持一致）
 # ============================================================
+
+# 「没跑完」的 stop_reason（换模型没用，因为根因是资源不够）
+# 这个判断很关键：跑完了但写错了 → 换模型有独立解法的价值
+#               没跑完 → 换模型同样跑不完，白花钱
+INCOMPLETE_REASONS = (
+    'max_seconds', 'max_seconds_reached', 'max_rounds',
+    'max_tokens', 'no_progress', 'llm_error',
+)
+
+
+# ============================================================
+# 环节
+# ============================================================
+
+def step_check_repo(workdir, force_real_repo=False):
+    """环节⓪：真项目检查（照抄 orch_deliver 的语义）。
+
+    为什么：模型在真项目里跑 run_cmd，误删/改坏的代价跟一次性目录完全不同。
+    这不是阻止，是「让你知道你在动什么」。
+    """
+    try:
+        markers = _deliver.looks_like_real_repo(workdir)
+    except Exception:
+        return {'step': 'repo_check', 'ok': True, 'markers': []}
+
+    if markers and not force_real_repo:
+        return {
+            'step': 'repo_check', 'ok': False,
+            'markers': markers,
+            'error': '这看起来是个真项目（%s）。默认不在这里跑。\n'
+                     '  → 用一次性副本，或者加 --force-real-repo 明确接受风险'
+                     % ', '.join(markers[:3]),
+        }
+    return {'step': 'repo_check', 'ok': True, 'markers': markers or []}
+
 
 def step_route(task, difficulty='medium', explicit_model=None,
-              task_type='code_write'):
+               task_type='code_write'):
     """环节①：选模型。
 
-    评估会议说：
-        「route 选模型 —— 用户不需要知道为什么选 A 不选 B，除非失败。
-          失败时在结果里附一句『试过 A/B/C』。」
-
-    所以：成功就只留 model 名字，失败才留详细原因。
-
-    ⚠ 注意 task 和 task_type 是两回事（2026-11-28 踩过）：
+    ⚠ task 和 task_type 是两回事（2026-11-28 踩过）：
         task       = "写一个 calc.py"        ← 给模型看的任务描述
         task_type  = "code_write"            ← 给 route 看的分类
-        route() 只认后者。第一次我把 task 塞进去，
-        它报「路由表里没有 '写一个 calc.py' 这个任务类型」。
+        route() 只认后者。
     """
     if explicit_model:
         return {'step': 'route', 'ok': True, 'model': explicit_model,
                 'source': 'explicit'}
 
-    # 先问槽位（用户配的）
     try:
         slot_model = _cfg.slot('executor')
     except Exception:
         slot_model = None
-
     if slot_model:
         return {'step': 'route', 'ok': True, 'model': slot_model,
                 'source': 'slot:executor'}
 
-    # 槽位空 → 问路由表（用 task_type，不是 task）
     try:
         rec = orch_route.route(task_type, difficulty)
     except Exception as e:
@@ -97,184 +130,211 @@ def step_route(task, difficulty='medium', explicit_model=None,
     if not model:
         return {'step': 'route', 'ok': False,
                 'error': (rec.get('reason') or 'route 没推荐出模型')
-                         + '\n  → 可以显式给 --model，或 --task-type 换分类',
-                'tried': [], }
+                         + '\n  → 可以显式给 --model，或 --task-type 换分类'}
 
     return {'step': 'route', 'ok': True, 'model': model,
             'source': 'route:%s/%s' % (task_type, difficulty),
             'alternatives': [a.get('model') for a in (rec.get('alternatives') or [])]}
 
 
-def step_agent(model, task, workdir, max_seconds=900, allow='python'):
-    """环节②：派活。
-
-    import orch_deliver.run_attempt（内部会调 orch_agent.py）——
-    不复制逻辑，直接用现成的。
-    """
+def step_agent(model, task, workdir, max_seconds=900, allow='python',
+               context_mode='fresh'):
+    """环节②：派活（import orch_deliver.run_attempt，不复制）。"""
     t0 = time.time()
     try:
         rep = _deliver.run_attempt(
-            model=model,
-            task=task,
-            workdir=workdir,
-            max_seconds=max_seconds,
-            allow=allow,
+            model=model, task=task, workdir=workdir,
+            max_seconds=max_seconds, allow=allow,
+            context_mode=context_mode,
         )
     except Exception as e:
-        return {'step': 'agent', 'ok': False,
+        return {'step': 'agent', 'ok': False, 'model': model,
                 'error': 'run_attempt 崩了: %s' % str(e)[:150],
                 'elapsed': round(time.time() - t0, 1)}
 
     ok = bool(rep.get('ok'))
     out = {
-        'step': 'agent',
-        'ok': ok,
+        'step': 'agent', 'ok': ok, 'model': model,
         'elapsed': round(rep.get('seconds') or (time.time() - t0), 1),
         'rounds': rep.get('rounds'),
         'stop_reason': rep.get('stop_reason'),
+        'budget_seconds': max_seconds,
     }
     if not ok:
         out['error'] = rep.get('error') or rep.get('stop_reason') or '未知原因'
-    # 模型说的话（截断）
-    stdout = rep.get('stdout') or ''
-    if stdout.strip():
-        out['said'] = stdout.strip()[:500]
     return out
 
 
-def step_check(verify_spec, workdir, timeout=300):
+def step_check(verify_spec, workdir, timeout=300, snapshot=None):
     """环节③：跑验收，三态判定。
 
-    ★ 这里要显式区分两件事（评估会议要求）：
-        ok=false + exit_code=1        → 「活没干好」（验收器正常，产物不对）
-        ok=false + error/无 exit_code → 「验收器坏了」（跑不起来/超时）
+    ★ 显式区分两件事（评估会议要求）：
+        ok=false + exit_code=1        → kind='work_wrong'   （活没干好）
+        ok=false + 无 exit_code/异常  → kind='verifier_bad' （验收器坏了）
 
-    返回的 check 环节里：
-        kind = 'work_wrong'    → 活没干好
-        kind = 'verifier_bad'  → 验收器坏了
-        kind = None            → 通过
+    有 snapshot 时用 verify_with_tamper_check（三次核哈希）；
+    没有就退回 run_verify（不带防篡改）。
     """
-    import time
-    t0 = time.time()
-
     if not verify_spec:
         return {'step': 'check', 'ok': False, 'kind': 'no_verify',
-                'error': '没给验收命令 —— 没法判定做没做完',
-                'elapsed': 0}
+                'error': '没给验收命令 —— 没法判定做没做完', 'elapsed': 0}
 
-    # 容错（2026-11-28）：run_verify 要的是 JSON 字符串，不是 list。
-    # 传 list 会崩：「'list' object has no attribute 'strip'」。
-    # 用户/上层（index.js）很可能直接传数组，所以这里自动转换。
+    # run_verify 要 JSON 字符串，不是 list（2026-11-28 踩过：
+    # 传 list 会崩「'list' object has no attribute 'strip'」）
     if isinstance(verify_spec, (list, tuple)):
-        import json as _json
-        verify_spec = _json.dumps(list(verify_spec))
+        verify_spec = json.dumps(list(verify_spec))
 
+    t0 = time.time()
     try:
-        v = _deliver.run_verify(verify_spec, workdir, timeout)
+        if snapshot is not None:
+            v = _deliver.verify_with_tamper_check(
+                verify_spec, workdir, timeout, snapshot, verify_before=True)
+        else:
+            v = _deliver.run_verify(verify_spec, workdir, timeout)
     except Exception as e:
         return {'step': 'check', 'ok': False, 'kind': 'verifier_bad',
-                'error': 'run_verify 自己崩了: %s' % str(e)[:150],
+                'error': '验收环节自己崩了: %s' % str(e)[:150],
                 'elapsed': round(time.time() - t0, 1)}
 
     status = v.get('status')
     exit_code = v.get('exit_code')
+    elapsed = round(v.get('seconds') or (time.time() - t0), 1)
+
+    base = {'step': 'check', 'status': status, 'exit_code': exit_code,
+            'elapsed': elapsed}
 
     if status == 'verified_pass':
-        return {'step': 'check', 'ok': True, 'kind': None,
-                'status': status, 'exit_code': exit_code,
-                'elapsed': round(v.get('seconds') or (time.time() - t0), 1)}
+        return dict(base, ok=True, kind=None)
 
     if status == 'verified_fail':
-        # 活没干好（验收器正常执行了，只是产物不对）
-        return {'step': 'check', 'ok': False, 'kind': 'work_wrong',
-                'status': status, 'exit_code': exit_code,
-                'reason': (v.get('reason') or '')[:200],
-                'stderr': (v.get('stderr') or '')[-800:],
-                'elapsed': round(v.get('seconds') or (time.time() - t0), 1)}
+        return dict(base, ok=False, kind='work_wrong',
+                    reason=(v.get('reason') or '')[:200],
+                    stdout=(v.get('stdout') or '')[-1000:],
+                    stderr=(v.get('stderr') or '')[-1000:])
 
-    # unverified：验收器本身有问题
-    return {'step': 'check', 'ok': False, 'kind': 'verifier_bad',
-            'status': status, 'exit_code': exit_code,
-            'reason': (v.get('reason') or '')[:200],
-            'unverified_reason': v.get('unverified_reason'),
-            'stderr': (v.get('stderr') or '')[-800:],
-            'elapsed': round(v.get('seconds') or (time.time() - t0), 1)}
-
+    # unverified：验收器本身有问题（跑不起来/超时/被篡改）
+    return dict(base, ok=False, kind='verifier_bad',
+                reason=(v.get('reason') or '')[:200],
+                unverified_reason=v.get('unverified_reason'),
+                tampered=v.get('tampered'),
+                tamper_stage=v.get('tamper_stage'),
+                stderr=(v.get('stderr') or '')[-800:])
 
 
 # ============================================================
 # 链
 # ============================================================
 
-def run_chain(task, workdir, explicit_model=None, difficulty='medium',
-              max_seconds=900, allow='python', task_type='code_write',
-              verify_spec=None, verify_timeout=300):
-    """跑整条链。返回评估会议定的结构。
-
-    verify_spec: 验收命令（argv JSON 或字符串）。不给就停在 unverified。
-    """
+def run_chain(task, workdir, verify_spec=None,
+              explicit_model=None, task_type='code_write', difficulty='medium',
+              max_seconds=900, allow='python',
+              fallback_model=None, fallback_max_seconds=0, max_attempts=2,
+              verify_timeout=300, context_mode='fresh',
+              force_real_repo=False):
+    """跑整条链。返回评估会议定的结构（含 chain 数组）。"""
     chain = []
+    started = time.time()
+
+    # ⓠ 真项目检查
+    rc = step_check_repo(workdir, force_real_repo)
+    chain.append(rc)
+    if not rc.get('ok'):
+        return {'status': 'error', 'chain': chain,
+                'verdict': rc.get('error', '真项目检查失败')}
 
     # ① route
     r = step_route(task, difficulty, explicit_model, task_type)
     chain.append(r)
     if not r.get('ok'):
-        return {
-            'status': 'error',
-            'chain': chain,
-            'verdict': '选模型就失败了：%s' % r.get('error', ''),
-        }
+        return {'status': 'error', 'chain': chain,
+                'verdict': '选模型就失败了：%s' % r.get('error', '')}
 
-    model = r['model']
+    model1 = r['model']
 
-    # ② agent
-    a = step_agent(model, task, workdir, max_seconds, allow)
-    chain.append(a)
-    if not a.get('ok'):
-        return {
-            'status': 'unverified',    # Step 1 还没有 check，所以用 unverified
-            'chain': chain,
-            'verdict': '派活失败（%s）：%s' % (a.get('stop_reason', '?'),
-                                              a.get('error', '')),
-        }
+    # ② 跑前给验收器拍快照（防篡改基准）
+    verifier_snap = None
+    if verify_spec:
+        try:
+            vs = verify_spec if isinstance(verify_spec, str) else json.dumps(list(verify_spec))
+            verifier_snap = _deliver.snapshot_verifier(vs, workdir)
+        except Exception:
+            verifier_snap = None
 
-    # ③ check（Step 2 加的）
-    if not verify_spec:
-        # 没给验收命令 → 停在 unverified，但要说清「是你没给」
-        return {
-            'status': 'unverified',
-            'chain': chain,
-            'verdict': '派活成功，但没给验收命令 —— 没法判定做没做完',
-            'model': model,
-            'workdir': workdir,
-        }
+    # ③ 第一轮：派活
+    a1 = step_agent(model1, task, workdir, max_seconds, allow, context_mode)
+    chain.append(a1)
 
-    c = step_check(verify_spec, workdir, verify_timeout)
-    chain.append(c)
+    # ④ 第一轮：验收（不管派活成功没，都验 —— 因为「派活失败但产物在」是可能的）
+    c1 = step_check(verify_spec, workdir, verify_timeout, verifier_snap)
+    chain.append(c1)
+    final = c1
+    escalated = False
+    used_fallback = None
 
-    if c.get('ok'):
-        return {
-            'status': 'verified_pass',
-            'chain': chain,
-            'verdict': '验收通过',
-            'model': model,
-            'workdir': workdir,
-        }
+    # ⑤ 升级判定（照抄 orch_deliver 的语义）
+    #    只有「验收失败」才升级。「未验证」不升级 —— 坏的是验收器，换模型没用。
+    if (final.get('status') == 'verified_fail'
+            and fallback_model and max_attempts >= 2):
+        escalated = True
+        used_fallback = fallback_model
 
-    # 失败：要区分「活没干好」和「验收器坏了」
-    if c.get('kind') == 'work_wrong':
-        verdict = '活没干好（验收器正常执行，退出码 %s）' % c.get('exit_code')
-        status = 'verified_fail'
+        # 升级轮预算：跑完了但写错了 → 给一样；没跑完 → 给 2 倍
+        run_completed = a1.get('stop_reason') not in INCOMPLETE_REASONS
+        if fallback_max_seconds > 0:
+            sec2 = fallback_max_seconds
+        elif not run_completed:
+            sec2 = int(max_seconds * 2)
+        else:
+            sec2 = max_seconds
+
+        # 把第一轮的失败信息带给第二轮（不然第二轮是「再猜一次」不是「修复」）
+        fail_out = (final.get('stdout') or final.get('stderr') or '').strip()
+        trunc = ''
+        if len(fail_out) > 3000:
+            fail_out = '…（前面省略）' + fail_out[-3000:]
+            trunc = '\n（注意：上面只保留了最后 3000 字）'
+        task2 = (task
+                 + '\n\n【上一次尝试没通过验收，验收命令说】\n'
+                 + (fail_out or '（验收命令没有任何输出）')
+                 + trunc
+                 + '\n\n请针对上面的失败做修复，不要从头重写。\n')
+
+        a2 = step_agent(fallback_model, task2, workdir, sec2, allow, context_mode)
+        chain.append(a2)
+
+        # 第二轮验收前重新拍快照（因为第一轮可能把验收器改了）
+        if verify_spec:
+            try:
+                vs = verify_spec if isinstance(verify_spec, str) else json.dumps(list(verify_spec))
+                verifier_snap2 = _deliver.snapshot_verifier(vs, workdir)
+            except Exception:
+                verifier_snap2 = verifier_snap
+        else:
+            verifier_snap2 = None
+
+        c2 = step_check(verify_spec, workdir, verify_timeout, verifier_snap2)
+        chain.append(c2)
+        final = c2
+
+    # ⑥ 判定
+    status = final.get('status') or 'unverified'
+    if status == 'verified_pass':
+        verdict = ('升级后通过（%s → %s）' % (model1, used_fallback)
+                   if escalated else '验收通过')
+    elif status == 'verified_fail':
+        verdict = '活没干好（验收器正常执行，退出码 %s）' % final.get('exit_code')
     else:
-        verdict = '验收器坏了 —— 不是产物的问题：%s' % (c.get('reason') or '')
-        status = 'unverified'
+        verdict = '验收器坏了 —— 不是产物的问题：%s' % (final.get('reason') or '')
 
     return {
         'status': status,
         'chain': chain,
         'verdict': verdict,
-        'model': model,
+        'escalated': escalated,
+        'model': model1,
+        'fallback_model': used_fallback,
         'workdir': workdir,
+        'total_seconds': round(time.time() - started, 1),
     }
 
 
@@ -284,53 +344,68 @@ def run_chain(task, workdir, explicit_model=None, difficulty='medium',
 
 def main():
     ap = argparse.ArgumentParser(
-        description='事件链：选模型 → 派活（Step 1，尚未接 check）')
+        description='事件链：选模型 → 派活 → 验收 → 判定（含失败重试）')
     ap.add_argument('--task', required=True, help='任务描述')
     ap.add_argument('--workdir', required=True, help='工作目录')
-    ap.add_argument('--model', default='', help='显式指定模型（不写就走 route）')
-    ap.add_argument('--difficulty', default='medium',
-                    help='难度（route 用）：easy/medium/hard/very_hard')
-    ap.add_argument('--task-type', default='code_write',
-                    help='任务类型（route 用，和 --task 不是一回事）：'
-                         'code_write / code_review / long_task / research / quick_check')
-    ap.add_argument('--max-seconds', type=int, default=900,
-                    help='派活上限秒数')
-    ap.add_argument('--allow', default='python',
-                    help='run_cmd 允许的命令前缀')
     ap.add_argument('--verify', default='',
-                    help='验收命令。argv 数组的 JSON（推荐）或字符串。'
-                         '不给就停在 unverified')
-    ap.add_argument('--verify-timeout', type=int, default=300,
-                    help='验收命令超时秒数，默认 300')
-    ap.add_argument('--json', action='store_true', help='输出 JSON')
+                    help='验收命令（argv 数组的 JSON）。不给就停在 unverified')
+    ap.add_argument('--verify-timeout', type=int, default=300)
+    ap.add_argument('--model', default='', help='显式指定模型（不写就走 route）')
+    ap.add_argument('--task-type', default='code_write',
+                    help='任务类型（route 用）：code_write/code_review/long_task/research/quick_check')
+    ap.add_argument('--difficulty', default='medium')
+    ap.add_argument('--max-seconds', type=int, default=900)
+    ap.add_argument('--allow', default='python')
+    ap.add_argument('--fallback-model', default='',
+                    help='验收失败后换谁重跑一次')
+    ap.add_argument('--fallback-max-seconds', type=int, default=0,
+                    help='升级轮预算。0 = 自动（没跑完给 2 倍，写错了给一样）')
+    ap.add_argument('--max-attempts', type=int, default=2)
+    ap.add_argument('--context-mode', default='fresh', choices=['fresh', 'continue'])
+    ap.add_argument('--force-real-repo', action='store_true',
+                    help='允许在看起来是真项目的目录里跑')
+    ap.add_argument('--json', action='store_true')
     a = ap.parse_args()
 
     result = run_chain(
-        task=a.task,
-        workdir=a.workdir,
-        explicit_model=a.model or None,
-        difficulty=a.difficulty,
-        max_seconds=a.max_seconds,
-        allow=a.allow,
-        task_type=a.task_type,
+        task=a.task, workdir=a.workdir,
         verify_spec=a.verify or None,
+        explicit_model=a.model or None,
+        task_type=a.task_type, difficulty=a.difficulty,
+        max_seconds=a.max_seconds, allow=a.allow,
+        fallback_model=a.fallback_model or None,
+        fallback_max_seconds=a.fallback_max_seconds,
+        max_attempts=a.max_attempts,
         verify_timeout=a.verify_timeout,
+        context_mode=a.context_mode,
+        force_real_repo=a.force_real_repo,
     )
 
     if a.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
         print('=' * 70)
-        print(' 事件链结果')
+        print(' 事件链结果: %s' % result.get('status'))
         print('=' * 70)
-        print('  状态: %s' % result.get('status'))
-        print('  判定: %s' % result.get('verdict', ''))
+        print('  %s' % result.get('verdict', ''))
+        if result.get('escalated'):
+            print('  升级过：%s → %s' % (result.get('model'), result.get('fallback_model')))
         print()
-        print('  chain:')
         for s in result.get('chain') or []:
             mark = '✓' if s.get('ok') else '✗'
-            extra = s.get('model') or s.get('elapsed') or s.get('error') or ''
-            print('    %s %-8s %s' % (mark, s.get('step'), str(extra)[:60]))
+            name = s.get('step', '?')
+            if name == 'agent':
+                extra = '%s / %s 轮 / %ss' % (s.get('model'), s.get('rounds'), s.get('elapsed'))
+            elif name == 'check':
+                extra = '%s%s' % (s.get('status'),
+                                  (' (%s)' % s.get('kind')) if s.get('kind') else '')
+            elif name == 'route':
+                extra = s.get('model') or ''
+            else:
+                extra = str(s.get('error') or s.get('markers') or '')[:50]
+            print('  %s %-10s %s' % (mark, name, extra))
+        print()
+        print('  总用时 %.1f 秒' % (result.get('total_seconds') or 0))
 
     return 0 if result.get('status') != 'error' else 1
 
