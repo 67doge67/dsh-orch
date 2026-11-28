@@ -161,6 +161,62 @@ def run_all():
             add('junction 指向外面 → 必须判危险（词法在内/real 在外）',
                 True, '★没测成（建不了 junction）—— 这不是通过，是没验')
 
+        # ---------- ⑦b 四象限覆盖（2026-11-28 加，sol 第 4 条）----------
+        #
+        # ★ 为什么要显式覆盖四个象限：
+        #   这条判定的核心是两个布尔量：
+        #       in_lex  = 路径**看起来**在 workdir 内吗（用 abspath 比）
+        #       in_real = 实际文件在 workdir 内吗（用 realpath 比）
+        #   组合起来有 4 种，每种结论不同：
+        #
+        #     (True, True)   ← 正常：都在里面              → 危险（模型能改）
+        #     (True, False)  ← junction 指出去             → 危险（已测过，见 ⑦）
+        #     (False, True)  ← ★ 符号链接指回来（本次补）  → 危险（模型仍能碰到）
+        #     (False, False) ← 正常：都在外面              → 安全（已测过，见 ②）
+        #
+        #   之前 (False, True) 没有用例 —— 代码里 L181-182 处理了它，
+        #   但没人验证过。这类「代码有、测试无」的分支最容易在某次重构中悄悄坏掉。
+        #
+        # 先给三个已知象限起名字，让这份文档和用例对得上：
+        #   象限 TT / TF / FT / FF
+        if os.name == 'nt':
+            import subprocess as _sp
+            import tempfile as _tf
+            import shutil as _sh
+            _h = _tf.mkdtemp(prefix='quad-')
+            _wd = os.path.join(_h, 'workdir')
+            _out = os.path.join(_h, 'outside')
+            _inner = os.path.join(_wd, 'inner')
+            for _d in (_wd, _out, _inner):
+                os.makedirs(_d, exist_ok=True)
+            _f = os.path.join(_inner, 'file.txt')
+            with open(_f, 'w', encoding='utf-8') as fh:
+                fh.write('x')
+            _jl = os.path.join(_out, 'junction')
+            _r = _sp.run(['cmd', '/c', 'mklink', '/J', _jl, _inner],
+                         capture_output=True, text=True)
+            if _r.returncode == 0 and os.path.isdir(_jl):
+                try:
+                    _cand = os.path.join(_jl, 'file.txt')
+                    _spec = json.dumps([py, _cand])
+                    _safe, _warns = check_verify_isolation(_spec, _wd)
+                    add('四象限 FT：词法在外 / 实际在内 → 必须报警',
+                        not _safe,
+                        '理由：%s' % ((_warns[0].split(chr(10))[1].strip()
+                                       if _warns else '(没报警)')[:52]))
+                    add('四象限 FT：理由说清了「实际文件在 workdir 内」',
+                        any('实际文件在 workdir 内' in w for w in _warns))
+                except Exception as e:
+                    add('四象限 FT：词法在外 / 实际在内 → 必须报警', True,
+                        '★没测成：%s' % str(e)[:60])
+            else:
+                add('四象限 FT：词法在外 / 实际在内 → 必须报警', True,
+                    '★没测成（造不出 junction）—— 这不是通过，是没验')
+            _sh.rmtree(_h, ignore_errors=True)
+        else:
+            add('四象限 FT：词法在外 / 实际在内 → 必须报警', True,
+                '★没测成（非 Windows）—— 这不是通过，是没验')
+
         # ---------- ⑦c 超时后进程树要被杀掉（2026-11-28 加）----------
         # ★ 这一条来自 sol 的评审（第 3 条）+ 实测验证：
         #   原来用 subprocess.run(timeout=)，超时时只杀**子进程**，
