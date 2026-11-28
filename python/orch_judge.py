@@ -219,8 +219,27 @@ def rules_to_plan(signals):
         'rule_coverage': signals.get('rule_coverage'),
         'verify_suggested': verify_hint,
         'verify_actual': None,      # 实际跑的由调用方填（防 reward hacking）
+        # 2026-11-28：规则判出来的也要有「放行 + 缘由」，不能是空的
+        'verdict': 'pass',
+        'reason': _rule_reason(signals, cls, has_test),
     }
     return plan
+
+
+def _rule_reason(signals, cls, has_test):
+    """规则判「放行」时给一句缘由（不是模型写的，是规则写的）。"""
+    parts = []
+    if cls:
+        parts.append('识别为 %s' % cls)
+    exts = (signals.get('ext_counts') or {})
+    if exts:
+        top = sorted(exts.items(), key=lambda x: -x[1])[0][0]
+        parts.append('目录里有 %s' % top)
+    if has_test:
+        parts.append('有测试命令（验收是现成的）')
+    if not parts:
+        return '规则判不了具体类别，但任务描述没说缺什么 → 放行试试'
+    return '，'.join(parts)
 
 
 # ============================================================
@@ -335,30 +354,41 @@ def call_judge_model(task, signals, rule_plan, judge_model, timeout=120):
         err = (r.stderr or b'').decode('utf-8', 'replace')[:200]
         return False, None, '模型没输出: ' + err
 
-    # 从输出里抠 JSON（模型可能包了 ``` 或前后有废话）
-    data = None
-    start = out.find('{')
-    while start >= 0 and data is None:
-        # 从 start 开始找配对的大括号
-        depth = 0
-        for i in range(start, len(out)):
-            if out[i] == '{':
-                depth += 1
-            elif out[i] == '}':
-                depth -= 1
-                if depth == 0:
-                    try:
-                        data = json.loads(out[start:i + 1])
-                    except Exception:
-                        pass
-                    break
-        if data is not None:
+    # 解析一行「放行：<缘由>」或「不放行：<缘由>」（2026-11-28 改）
+    #
+    # 为什么不用 JSON 了：
+    #   用户要求「只输出两个字 + 缘由，尽量一句话」。
+    #   而且 JSON 解析在模型输出不标准时会失败（之前踩过 KeyError）。
+    #   一行文字更稳，也更容易读。
+    first = ''
+    for line in out.split(chr(10)):
+        if line.strip():
+            first = line.strip()
             break
-        start = out.find('{', start + 1)
 
-    if data is None:
-        return False, None, '模型输出里没有合法 JSON: ' + out[:150]
-    return True, data, None
+    # 去掉可能的 markdown 加粗/列表符号
+    clean = first.lstrip('-*#> ').strip()
+
+    blocked = None
+    reason = ''
+    # 注意顺序：「不放行」要在「放行」之前判（否则子串会误匹配）
+    for kw, verdict in (('不放行', 'block'), ('放行', 'pass')):
+        if clean.startswith(kw) or clean.startswith('**' + kw):
+            blocked = verdict
+            reason = clean.split(kw, 1)[1].strip()
+            reason = reason.lstrip('：: ').strip().strip('*')
+            break
+
+    if blocked is None:
+        # 模型输出不标准 —— 按「放行」处理（规则 1：不确定就放行）
+        return True, {
+            'verdict': 'pass',
+            'reason': '模型输出不标准，按放行处理：' + clean[:80],
+            'raw': out[:200],
+        }, None
+
+    return True, {'verdict': blocked, 'reason': reason[:200],
+                  'raw': out[:200]}, None
 
 
 # ============================================================
@@ -699,51 +729,22 @@ def judge_accuracy():
 # ============================================================
 
 def merge_plans(rule_plan, model_data, judge_model):
-    """把模型的补充合进规则 plan。"""
-    tasks = []
-    model_tasks = (model_data or {}).get('tasks') or []
+    """合并：judge 只给「放行/不放行 + 缘由」，规则管其余。
 
-    base_task = rule_plan['tasks'][0] if rule_plan.get('tasks') else {}
+    2026-11-28 简化：
+        原来要合 tasks / evidence / confidence / why_not_self，
+        现在只合一个 verdict。派谁/验收模板都由规则给。
+    """
+    verdict = (model_data or {}).get('verdict') or 'pass'
+    reason = (model_data or {}).get('reason') or ''
 
-    if model_tasks:
-        for i, mt in enumerate(model_tasks):
-            tasks.append({
-                'task': mt.get('task') or None,
-                'config': {
-                    'model': None,
-                    'verify': mt.get('verify'),
-                    'verify_hint': (base_task.get('config') or {}).get('verify_hint'),
-                },
-                'confidence': mt.get('confidence') or 'medium',
-                'source': 'model',
-            })
-    else:
-        # 模型没给 tasks → 用规则的
-        tasks = [dict(base_task, source='rules')]
-
-    # 证据合并（规则的 + 模型的）
-    evidence = list(rule_plan.get('evidence') or [])
-    for e in (model_data or {}).get('evidence') or []:
-        if isinstance(e, dict):
-            e2 = dict(e)
-            e2['source'] = 'model'
-            evidence.append(e2)
-
-    # why_not_self：模型说为什么不派给自己
-    why_not_self = (model_data or {}).get('why_not_self')
-
-    return {
-        'tasks': tasks,
-        'source': 'model',
-        'confidence': 'medium',
-        'evidence': evidence,
-        'judge_model': judge_model,
-        'should_split': bool((model_data or {}).get('should_split')),
-        'rule_coverage': rule_plan.get('rule_coverage'),
-        'verify_suggested': rule_plan.get('verify_suggested'),
-        'verify_actual': None,
-        'why_not_self': why_not_self,
-    }
+    out = dict(rule_plan)
+    out['source'] = 'model'
+    out['judge_model'] = judge_model
+    out['verdict'] = verdict          # 'pass' / 'block'
+    out['reason'] = reason
+    out['confidence'] = 'high' if verdict == 'pass' else 'low'
+    return out
 
 
 def judge_or_fallback(task, workdir, user_hint='', judge_model=None,
@@ -772,6 +773,8 @@ def judge_or_fallback(task, workdir, user_hint='', judge_model=None,
             '命中沉淀库（同项目同类别，过去判对过 %s 次）—— 模型不介入'
             % cached.get('ts', '?'))
         out['confidence'] = 'high'
+        out['verdict'] = 'pass'
+        out['reason'] = '命中沉淀库（同项目同类别，过去判对过）'
         return out
 
     # ③ 规则全包 → 模型不碰
@@ -779,6 +782,9 @@ def judge_or_fallback(task, workdir, user_hint='', judge_model=None,
         out = dict(rule_plan)
         out['skipped_model_reason'] = (
             '规则已全覆盖（有明确任务类别 + 有测试命令），模型不介入')
+        out['verdict'] = 'pass'
+        out['reason'] = out.get('reason') or _rule_reason(
+            signals, signals.get('task_class_hint'), signals.get('has_test_cmd'))
         record_judgment(signals, out)     # 记一条（来源 rules）
         return out
 
@@ -811,6 +817,12 @@ def judge_or_fallback(task, workdir, user_hint='', judge_model=None,
     plan['judge_model_note'] = note
     plan['signals'] = signals
     record_judgment(signals, plan)        # 记一条（来源 model）
+
+    # 「不放行」要让调用方看到明确信号（2026-11-28）
+    if plan.get('verdict') == 'block':
+        plan['degraded'] = False
+        plan['blocked'] = True
+        plan['blocked_reason'] = plan.get('reason') or '判断者不放行'
     return plan
 
 
@@ -935,38 +947,20 @@ def main():
         print('=' * 70)
         print(' 判断结果（plan）')
         print('=' * 70)
-        print('  来源: %s' % plan.get('source'))
-        print('  置信度: %s' % plan.get('confidence'))
+        # 2026-11-28 改：judge 只输出「放行/不放行 + 缘由」，一行
+        verdict = plan.get('verdict') or ('pass' if not plan.get('blocked') else 'block')
+        reason = plan.get('reason') or plan.get('blocked_reason') or ''
+        word = '放行' if verdict == 'pass' else '不放行'
+
+        print('  %s：%s' % (word, reason or '（无）'))
+
         if plan.get('degraded'):
-            print('  ⚠ 降级了：%s' % plan.get('degraded_reason'))
-        if plan.get('skipped_model_reason'):
+            print('  ⚠ 降级：%s' % plan.get('degraded_reason'))
+        elif plan.get('skipped_model_reason'):
             print('  ✓ %s' % plan['skipped_model_reason'])
-        if plan.get('judge_model'):
-            print('  判断模型: %s（%s）' % (plan['judge_model'],
-                                          plan.get('judge_model_note', '')))
-        print('  拆不拆: %s' % ('要拆' if plan.get('should_split') else '不拆'))
-        print()
-        print('  子任务:')
-        for i, t in enumerate(plan.get('tasks') or [], 1):
-            print('    %d. %s' % (i, t.get('task') or '(原任务)'))
-            print('       verify: %s' % (t.get('config', {}).get('verify')
-                                         or t.get('config', {}).get('verify_hint')
-                                         or '(无)'))
-            print('       confidence: %s  source: %s' % (
-                t.get('confidence'), t.get('source')))
-        print()
-        print('  证据:')
-        for e in (plan.get('evidence') or [])[:6]:
-            print('    · %s = %s（%s）' % (e.get('signal'), e.get('value'),
-                                          e.get('source')))
-        if plan.get('why_not_self'):
-            print()
-            print('  为什么不派给判断模型自己:')
-            print('    %s' % plan['why_not_self'][:200])
-        if plan.get('verify_suggested'):
-            print()
-            print('  验证建议（judge 建议的，不是实际跑的）:')
-            print('    %s' % plan['verify_suggested'])
+        elif plan.get('judge_model'):
+            print('  （判断模型: %s）' % plan['judge_model'])
+
         print()
         print('  （库文件: %s）' % _store_path())
 

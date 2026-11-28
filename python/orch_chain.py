@@ -688,17 +688,16 @@ def main():
         # judge 的摘要（有才显示）
         pl = result.get('plan')
         if pl:
+            # 2026-11-28 改：judge 只输出「放行/不放行 + 缘由」，一行
+            v = pl.get('verdict') or ('pass' if not pl.get('blocked') else 'block')
+            r = pl.get('reason') or pl.get('blocked_reason') or ''
             print()
-            print('  判断（judge）:')
-            print('    来源: %s  置信度: %s' % (pl.get('source'), pl.get('confidence')))
+            print('  判断（judge）: %s：%s'
+                  % ('放行' if v == 'pass' else '不放行', r or '（无）'))
             if pl.get('degraded'):
                 print('    ⚠ 降级: %s' % pl.get('degraded_reason'))
-            if pl.get('skipped_model_reason'):
+            elif pl.get('skipped_model_reason'):
                 print('    ✓ %s' % pl['skipped_model_reason'])
-            if pl.get('judge_model'):
-                print('    判断模型: %s' % pl['judge_model'])
-            if pl.get('should_split'):
-                print('    拆成了 %d 条任务' % len(pl.get('tasks') or []))
 
         print()
         print('  总用时 %.1f 秒' % (result.get('total_seconds') or 0))
