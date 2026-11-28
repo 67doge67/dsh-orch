@@ -611,6 +611,17 @@ document.querySelectorAll('.mode-btn').forEach(btn => {
         msg.style.color = '#3dd68c';
         msg.textContent = '已切换，下次派活生效';
         setTimeout(() => { msg.textContent = ''; }, 3000);
+        // ★ 2026-11-29（府主报的 bug）：
+        //   「对话模式在状态面板和设置里面都有，而且这两个不同步。」
+        //
+        //   这里改的是状态页那组按钮，底层写的是 defaults.contextMode；
+        //   设置页那个下拉框读的是同一个值，但它不会自己重读
+        //   → 用户看到两处不一致，不知道信哪个。
+        //
+        //   修：状态页改完，顺手把设置页也重读一遍。
+        //   ⚠ 只重读设置页（loadSettings），不整页重刷 ——
+        //     整页重刷会把用户还没保存的其它输入框清掉。
+        if (typeof loadSettings === 'function') loadSettings();
       } else {
         msg.style.color = '#ffb3b3';
         msg.textContent = d.msg || '切换失败';
@@ -845,6 +856,22 @@ async function loadSettings() {
         if (msg) {
           msg.textContent = d.msg || (d.ok ? '已保存' : '失败');
           msg.style.color = d.ok ? '#4ade80' : '#f87171';
+        }
+        // ★ 2026-11-29（府主报的 bug）：
+        //   「对话模式在状态面板和设置里面都有，而且这两个不同步。」
+        //
+        //   这里改的是 defaults.contextMode（设置页）。
+        //   状态页那组「连贯 / 每轮新开」按钮读的是同一个值，
+        //   但它不会自己重读 → 用户看到两处不一致，不知道信哪个。
+        //
+        //   修：保存成功后把状态页也重读一遍。
+        //   ⚠ 只重读**同一个 path 影响到的**那部分，别整页重刷：
+        //     整页重刷会让用户刚填的其它项跳回旧值（他可能还没点保存）。
+        if (d.ok) {
+          if (path === 'defaults.contextMode'
+              && typeof loadMode === 'function') {
+            loadMode();
+          }
         }
       } catch (e) {
         if (msg) { msg.textContent = '请求失败：' + e.message; msg.style.color = '#f87171'; }
