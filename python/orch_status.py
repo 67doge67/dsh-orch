@@ -608,7 +608,28 @@ def set_state(tid, state, conclusion=None, note_text=None):
 
 
 def finish(tid, status, tokens_in=None, tokens_out=None, note_text=''):
-    """结束一个任务。status: pass / fail / unverified / error"""
+    """结束一个任务。status: pass / fail / unverified / error
+
+    ★★ 2026-11-29 修（SOL 指出的「旧 attempt 覆盖新 attempt」找到了真身）：
+
+      原来这个函数**没有 _file_lock** —— 而 begin() 和 set_state() 都有。
+      于是两个进程并发时：
+        · 进程 A 调 finish()  → _read() 拿到快照
+        · 进程 B 调 begin()   → 加锁写入，登记了新任务
+        · 进程 A 的 _write(d) → 用**旧快照**覆盖 → **B 刚登记的任务凭空消失**
+
+      这不是「读到半个文件」（原子写防住了那个），
+      而是「读到旧文件再写回去」（原子写管不了这个）。
+
+      修法就一行：把整个函数体包进 _file_lock()。
+    """
+    with _file_lock():
+        return _finish_locked(tid, status, tokens_in, tokens_out, note_text)
+
+
+def _finish_locked(tid, status, tokens_in=None, tokens_out=None,
+                   note_text=''):
+    """finish() 的实际实现 —— 必须在 _file_lock 里调用。"""
     d = _read()
     t = d['tasks'].pop(tid, None)
     if not t:
