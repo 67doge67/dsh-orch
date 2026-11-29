@@ -1011,7 +1011,8 @@ def main():
             print('    它是「上一个任务」的结论，不是这个任务的。')
             return 2
         _inherit_path, _inh_err = prepare_inherit(
-            a.inherit_from, a.task or '', a.max_tokens or 900000, workdir)
+            a.inherit_from, a.task or '',
+            getattr(a, 'max_tokens', 0) or 900000, workdir)
         if _inh_err:
             print('ERR 继承上下文失败：%s' % _inh_err)
             return 2
