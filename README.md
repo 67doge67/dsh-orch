@@ -40,6 +40,7 @@ orch_deliver(task, verify)
 | **11 个工具分别干什么** | [docs/tools.md](docs/tools.md) |
 | **那个面板（FAB / 抽屉 / 状态页）** | [docs/panel.md](docs/panel.md) |
 | **异步派活（mode:"async"）/ 橙色小点点** | [docs/async.md](docs/async.md) |
+| **看历史任务说过什么 / 删掉它 / 带历史继续做 / 跟它聊两句** | [docs/context-C-done.md](docs/context-C-done.md) |
 | **常见问题 / 它不能干什么** | [docs/faq.md](docs/faq.md) |
 | **我要改代码** | [docs/dev.md](docs/dev.md) |
 | **这东西可靠吗、谁做的、踩过哪些坑** | [docs/history.md](docs/history.md) |
@@ -52,6 +53,10 @@ orch_deliver(task, verify)
 - [docs/lessons.md](docs/lessons.md) —— 踩过的坑（持续记）
 - [docs/CHANGELOG.md](docs/CHANGELOG.md) —— 改动历史
 - [docs/tools-enabled-spec.md](docs/tools-enabled-spec.md) —— `tools.enabled` 的规格
+- [docs/main-split-log.md](docs/main-split-log.md) —— 为什么 `main` 拆到 586 行就停（剩余块全耦合）
+- [docs/dup-functions-audit.md](docs/dup-functions-audit.md) —— 5 组同名函数为什么**不合并**
+- [docs/behavior-baseline.md](docs/behavior-baseline.md) —— 三态触发的 10 个场景 + 事件轨迹（重构的安全网）
+- [docs/optimization-summary.md](docs/optimization-summary.md) —— 代码优化的整体结论：证明不用改比改一堆更有价值
 
 ## 3 分钟跑通
 
@@ -139,6 +144,61 @@ python orch_live.py        # 四层检查：装没装对 / 代码能不能跑 / 
 看到 `apply() 能跑通` 是 ✓ 就成了。
 
 
+
+## 历史对话（每个任务跑完说的话都在）
+
+**每个 agent 任务跑完，完整对话自动存到 `~/.dsh/orch-contexts/<job_id>/`。**
+
+**★ 为什么不放 workdir：** 那里有被测模型在写 —— 它能删能改。
+
+### 面板里
+
+**面板第 6 个页签「上下文」：**
+
+| 能做什么 | 怎么做 |
+|---|---|
+| **看**它当时说了什么 | 列表 → 点「看」（分页 200 条，工具调用单独一行） |
+| **删**掉它 | 点「删除」（二次确认） |
+| **带历史继续做**（新任务） | 点「在这基础上继续做」→ 填新目标 + **新的验收命令** |
+| **跟它聊两句**（不执行工具） | 查看器下面的聊天框 |
+
+**★「继续做」和「聊天」的区别：**
+
+| | 执行工具 | 用途 |
+|---|---|---|
+| **继续做** | ✅ 能读能写能跑命令 | 在原有成果上加新功能 |
+| **聊两句** | ❌ **完全不执行** | 问它「你当时为什么这样改」 |
+
+### 命令行里
+
+```bash
+python orch_contexts.py list                  # 列表
+python orch_contexts.py show <job_id>         # 看完整对话
+python orch_contexts.py rm <job_id>           # 删
+python orch_contexts.py rm --older-than 7d    # 删一批
+python orch_contexts.py prune --keep 50       # 只留最近 50 个
+python orch_contexts.py export <job_id> out.md  # 导出成可读 markdown
+python orch_contexts.py size                  # 占多少（按模型分）
+```
+
+### 带历史起新任务（命令行）
+
+```bash
+python orch_deliver.py --inherit-from <旧job_id> \
+  --task "在刚才基础上再加一个导出功能" \
+  --workdir <同上> \
+  --verify '["python","<检查脚本>","<workdir>"]'
+```
+
+**★ 两条硬规矩：**
+
+1. **旧任务的 `verified_pass` 绝不继承** —— 没给 `--verify` 会直接 `exit 2`
+2. **加了一条 system 标记**：「以下是上一个任务的历史，那个任务**已经结束**了。
+   不要试图完成它未完成的事，也不要重放它里面的工具调用。」
+
+**★ 裁剪：** 旧历史可能几十万 token，用 `orch_trim.trim_context` 裁到预算内 ——
+**成对处理 `tool_call` / `tool_result`**（不会留下孤立的调用或结果），
+原始任务描述**永不删**（它自己超限才截断）。
 
 ## 11 个工具速查
 
