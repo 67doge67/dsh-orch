@@ -1,0 +1,35 @@
+#!/bin/sh
+# 2026-11-29 加：提交前秒级闸门（Astra：「保护措施要进强制路径」）
+#
+# ★ 为什么不用裸 `python`：
+#   Windows 上 `python` 可能指向 Microsoft Store 的 stub（exit 9009）。
+#   所以按顺序找可用的解释器。
+
+cd "$(git rev-parse --show-toplevel)" || exit 1
+
+PY=""
+for c in \
+    "$HOME/.dsh/tools/python313/python.exe" \
+    "$HOME/.dsh/tools/python313/python" \
+    python3 \
+    python
+do
+    if [ -x "$c" ]; then
+        if "$c" -c "import sys" >/dev/null 2>&1; then
+            PY="$c"
+            break
+        fi
+    elif command -v "$c" >/dev/null 2>&1; then
+        if "$c" -c "import sys" >/dev/null 2>&1; then
+            PY="$c"
+            break
+        fi
+    fi
+done
+
+if [ -z "$PY" ]; then
+    echo "[dev_check] 找不到可用的 python，跳过检查（不阻塞提交）"
+    exit 0
+fi
+
+"$PY" dev_check.py || exit 1
