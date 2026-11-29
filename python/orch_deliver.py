@@ -361,7 +361,7 @@ def _parent_alive_pid(pid):
 
 def run_attempt(model, task, workdir, max_seconds, allow, extra_argv=None,
                 min_seconds=0, timeout_pad=120, agent_script=None,
-                context_mode='fresh', status_id=None):
+                context_mode='fresh', status_id=None, inherit_path=None):
     """调 orch_agent.py 跑一轮，返回它的结构化报告 + 原始 stdout
 
     返回 dict：
@@ -405,6 +405,11 @@ def run_attempt(model, task, workdir, max_seconds, allow, extra_argv=None,
     #   status_id 为 None 时**不加这个参数** —— 老行为完全不变。
     if status_id:
         argv += ['--status-id', str(status_id)]
+
+    # ★ 2026-11-29（C 方案）：继承了历史就传给 agent。
+    #   升级轮也带着 —— 让另一个模型也能看到背景（C 的本意）。
+    if inherit_path:
+        argv += ['--inherit-messages', str(inherit_path)]
 
     # ★ 2026-11-29（实测：「我把对话停了，那边还在继续跑」）：
     #
@@ -712,6 +717,87 @@ def run_async_mode(a):
     return 0
 
 
+def _contexts_root():
+    """归档根目录。和 orch_agent / orch_contexts 保持一致。"""
+    try:
+        import orch_config as _c
+        home = _c.DSH_HOME
+    except Exception:
+        home = os.path.join(os.path.expanduser('~'), '.dsh')
+    return os.path.join(home, 'orch-contexts')
+
+
+def prepare_inherit(job_id, new_task, max_tokens, workdir):
+    """读旧任务的归档 → 裁到预算 → 写成临时文件，返回路径（给 agent 的 --inherit-messages）。
+
+    ★ C 方案（用户的判断）：
+      「独立 agent 对话也是有价值的。毕竟这样就不用让新一轮
+        零记忆地重新读一遍要求。」
+
+    ★★ 三条 SOL 指出的必须守住的东西：
+
+      ① **不继承旧任务的验收**（由调用方在 main 里强制要求新 --verify）
+      ② **不假装「恢复旧任务」**：
+         旧历史只是背景。标记文案由 orch_agent 那边加
+         （「那个任务已经结束了，不要试图完成它未完成的事」）。
+      ③ **必须裁剪**（「保存得下 ≠ 请求发得进去」）：
+         用 orch_trim.trim_context 成对处理 tool_call/tool_result。
+
+    返回 (path, err_msg)。err_msg 非空表示失败。
+    """
+    d = os.path.join(_contexts_root(), job_id)
+    mp = os.path.join(d, 'messages.json')
+    if not os.path.exists(mp):
+        return None, ('找不到 %r 的归档（%s）。'
+                      '用 python orch_contexts.py list 看看有哪些' % (job_id, mp))
+    try:
+        data = json.loads(io.open(mp, encoding='utf-8').read())
+    except Exception as e:
+        return None, '归档的 messages.json 解析失败：%s' % str(e)[:160]
+    old = data.get('messages') or []
+    if not old:
+        return None, '归档里没有 messages（空的）'
+
+    # ---- 裁剪（C 的核心难点，SOL 的坑②）----
+    try:
+        import orch_trim as _trim
+        trimmed, rep = _trim.trim_context(old, max_tokens)
+    except Exception as e:
+        return None, ('裁剪模块不可用（%s）—— 直接塞进去可能超限，'
+                      '为安全起见拒绝' % str(e)[:120])
+
+    # ---- 完整性自检（裁剪后必须过）----
+    try:
+        import orch_trim as _trim2
+        probs = _trim2.self_check(trimmed)
+        if probs:
+            return None, ('裁剪后协议坏了（%s）—— 拒绝用这份历史'
+                          % '; '.join(probs[:3]))
+    except Exception:
+        pass
+
+    # ---- 写临时文件 ----
+    import tempfile as _tf
+    fd, path = _tf.mkstemp(prefix='orch-inherit-', suffix='.json')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump({'schema_version': 1, 'messages': trimmed,
+                       'source_job_id': job_id},
+                      f, ensure_ascii=False)
+    except Exception as e:
+        return None, '写继承临时文件失败：%s' % str(e)[:120]
+
+    # 打印裁剪报告（让人知道发生了什么）
+    print('  继承上下文：%d 条 → %d 条，%d → %d token（预算 %d）'
+          % (len(old), len(trimmed),
+             rep['before_tokens'], rep['after_tokens'], max_tokens))
+    if rep.get('truncated_head'):
+        print('  ⚠ 原始任务描述太长，已截断')
+    for note in (rep.get('notes') or []):
+        print('  ⚠ %s' % note)
+    return path, None
+
+
 def normalize_args(a):
     """把命令行参数整理成可直接用的形态。返回 (workdir, err_code)。
 
@@ -883,6 +969,11 @@ def main():
                     choices=['fresh', 'continue'],
                     help='任务内部的对话粒度。continue（默认）=连贯；fresh=每轮清空。'
                          '任务之间本来就是新会话，不用切。')
+    ap.add_argument('--inherit-from', default=None,
+                    help='（C 方案）从哪个 job_id 的归档里读「历史上下文」。'
+                         '读了就带着那份历史起一个新任务 —— '
+                         '模型不用从零重读需求。'
+                         '★ 会强制要求新的 --verify（不继承旧验收）。')
     ap.add_argument('--mode', choices=['sync', 'async'], default='sync',
                     help='sync（默认）= 阻塞等到三态结论；'
                          'async = 立刻返回 job_id，后台跑。'
@@ -901,6 +992,29 @@ def main():
     workdir, _nerr = normalize_args(a)
     if _nerr is not None:
         return _nerr
+
+    # ★ 2026-11-29（C 方案）：继承历史上下文
+    #
+    #   用户的判断：「独立 agent 对话也是有价值的。
+    #   毕竟这样就不用让新一轮零记忆地重新读一遍要求。」
+    #
+    #   ★★ SOL 指出的三条必须守住的：
+    #     ① 不继承旧验收 —— 这里强制要求新的 --verify
+    #     ② 不假装恢复旧任务 —— 标记由 agent 那边加
+    #     ③ 必须裁剪 —— prepare_inherit 里用 trim_context
+    _inherit_path = None
+    if getattr(a, 'inherit_from', None):
+        # ① 强制要求新的 --verify（旧任务的结论绝对不能继承）
+        if not (a.verify or '').strip():
+            print('ERR 用了 --inherit-from 就必须给新的 --verify。')
+            print('    旧任务的 verified_pass **不会**继承 —— ')
+            print('    它是「上一个任务」的结论，不是这个任务的。')
+            return 2
+        _inherit_path, _inh_err = prepare_inherit(
+            a.inherit_from, a.task or '', a.max_tokens or 900000, workdir)
+        if _inh_err:
+            print('ERR 继承上下文失败：%s' % _inh_err)
+            return 2
 
     # ★ 2026-11-29：async 模式分流。
     #   放在这里（而不是 parse_args 之后）是因为：
@@ -1110,6 +1224,7 @@ def main():
     r1 = run_attempt(m1, a.task, workdir, a.max_seconds, a.allow,
                      agent_script=a.agent_script or None,
                     context_mode=a.context_mode, status_id=_tid,
+                    inherit_path=_inherit_path,
                      min_seconds=getattr(a, 'min_seconds', 0) or 0)
     r1['budget_seconds'] = a.max_seconds
 
@@ -1198,6 +1313,7 @@ def main():
         r2 = run_attempt(m2, task2, workdir, sec2, a.allow,
                          agent_script=a.agent_script or None,
                     context_mode=a.context_mode, status_id=_tid,
+                    inherit_path=_inherit_path,
                      min_seconds=getattr(a, 'min_seconds', 0) or 0)
         v2 = verify_with_tamper_check(a.verify, workdir, a.verify_timeout, verifier_snap,
                                       verify_before=True)

@@ -1182,6 +1182,10 @@ def main():
                     help='从 --state 读回上次的进度继续跑，不重跑已经做过的步骤')
     ap.add_argument('--no-state', action='store_true',
                     help='不落盘状态（默认会落盘，方便中断后恢复）')
+    ap.add_argument('--inherit-messages', default=None,
+                    help='（C 方案用）从哪个 JSON 读「继承来的历史」。'
+                         '读了就用它当初始上下文。会强制加一条标记'
+                         '说明「这是上一个任务的历史，已结束」。')
     a = ap.parse_args()
 
     if a.task_file:
@@ -1240,10 +1244,46 @@ def main():
             print('  ⚠ 恢复后剩余时间为 0（已用 %d / 上限 %d 秒）'
                   % (int(time.time() - t0), a.max_seconds))
     else:
-        messages = [
-            {'role': 'system', 'content': a.task},
-            {'role': 'user', 'content': '开始吧。'},
-        ]
+        # ★ 2026-11-29（C 方案）：如果给了 --inherit-messages，用它当初始上下文
+        _inh = getattr(a, 'inherit_messages', None)
+        _inherited = False
+        if _inh:
+            try:
+                _d = json.loads(io.open(_inh, encoding='utf-8').read())
+                _old = _d.get('messages') or []
+                if _old:
+                    # ★★ 关键：加「这是继承来的历史」标记。
+                    #   SOL 的原话：「旧历史是背景和证据，不是待执行队列。」
+                    #   模型很可能想「把上一个任务没做完的做完」——
+                    #   那不是 C 的目标，必须在第一条就定性成「背景」。
+                    messages = [{
+                        'role': 'system',
+                        'content': (
+                            '【以下是上一个任务的历史记录，供你理解背景】\n'
+                            '那个任务**已经结束**了。不要试图完成它未完成的事，'
+                            '也不要重放它里面的工具调用 —— 那些都已经发生过了。\n\n'
+                            '【你这次的新任务】\n' + (a.task or '(未提供)')
+                        ),
+                    }] + list(_old) + [
+                        {'role': 'user',
+                         'content': '上面的历史供你参考。现在请开始执行新任务：'
+                                    + (a.task or '')},
+                    ]
+                    _inherited = True
+                    print('  ↳ 继承了 %d 条历史消息（来自 %s）'
+                          % (len(_old), os.path.basename(_inh)))
+                else:
+                    print('  ⚠ --inherit-messages 里没有 messages，忽略')
+            except Exception as _e_inh:
+                # 不静默：继承失败会直接影响任务质量，必须说
+                sys.stderr.write(
+                    '[orch_agent] 提示：读 --inherit-messages 失败（%s），'
+                    '退回普通模式。\n' % str(_e_inh)[:120])
+        if not _inherited:
+            messages = [
+                {'role': 'system', 'content': a.task},
+                {'role': 'user', 'content': '开始吧。'},
+            ]
         history = []
         t0 = time.time()
         tin = tout = 0
