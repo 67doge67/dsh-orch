@@ -200,6 +200,9 @@ PAGE = r'''<!DOCTYPE html>
         <button class="btn" onclick="ctxAskMain()"
                 style="background:#2a2140;border-color:#4c3f7a">
           问主模型（生成可粘贴的话）</button>
+        <button class="btn" onclick="ctxSelfCheck()"
+                style="background:#3a2a1e;border-color:#7a5a3f">
+          自检</button>
         <button class="btn" onclick="ctxClose()">关闭</button>
         <button class="btn" id="ctx-more" style="display:none"
                 onclick="ctxLoadMore()">载入更多</button>
@@ -1679,6 +1682,65 @@ async function ctxChatSend() {
     hint.innerHTML = '<span style="color:#f87171">请求失败：' +
       _ctxEsc(String(e)) + "</span>";
   }
+}
+
+// ---- 自检：点了把运行状态写到页面上（不依赖 Console）----
+// ★ 为什么需要它：按钮点了没反应，但从代码上看一切正常。
+//   用户在 Electron 里不方便开 Console 看报错（还有 allow pasting 限制），
+//   所以把「运行时的真相」摊到页面上，一眼就能看到卡在哪。
+async function ctxSelfCheck() {
+  const info = document.getElementById('ctx-prompt-info');
+  const box = document.getElementById('ctx-prompt-box');
+  const ta = document.getElementById('ctx-prompt-text');
+  if (!box || !info || !ta) {
+    alert('页面上找不到 ctx-prompt-box / ctx-prompt-info / ctx-prompt-text');
+    return;
+  }
+  box.style.display = '';
+  const L = [];
+  L.push('=== 自检 ===');
+  L.push('1) 当前选中的任务 (_ctxCur): ' + (_ctxCur || '（空 —— 先点「看」打开一个任务）'));
+  L.push('2) PANEL_TOKEN: ' + (typeof PANEL_TOKEN === 'undefined'
+        ? '★ 未定义' : '已定义（' + String(PANEL_TOKEN).length + ' 字符）'));
+  L.push('3) ctxAskMain 是函数: ' + (typeof ctxAskMain === 'function'));
+  L.push('4) _ctxCur 变量的类型: ' + (typeof _ctxCur));
+  L.push('5) 页面地址: ' + location.href);
+
+  // 6) 试着真的调一次 API
+  if (_ctxCur) {
+    try {
+      L.push('6) 正在测 /api/contexts/make-prompt ...');
+      ta.value = L.join('\n');
+      const r = await fetch('/api/contexts/make-prompt', {
+        method: 'POST',
+        headers: {'X-Orch-Token': PANEL_TOKEN,
+                  'Content-Type': 'application/json'},
+        body: JSON.stringify({id: _ctxCur, ask: '自检'})
+      });
+      L.push('   HTTP 状态: ' + r.status);
+      const txt = await r.text();
+      L.push('   返回前 200 字: ' + txt.slice(0, 200));
+      let d = null;
+      try { d = JSON.parse(txt); } catch (e) { L.push('   ★ 返回不是 JSON'); }
+      if (d) {
+        L.push('   ok: ' + d.ok);
+        if (d.ok) {
+          L.push('   文本长度: ' + (d.text || '').length);
+          L.push('   ★ API 是好的 —— 问题在前端显示逻辑');
+        } else {
+          L.push('   ★ 失败原因: ' + d.msg);
+        }
+      }
+    } catch (e) {
+      L.push('   ★ fetch 抛异常: ' + e);
+    }
+  } else {
+    L.push('6) 跳过 API 测试（还没选任务）');
+  }
+  ta.value = L.join('\n');
+  ta.focus();
+  ta.select();
+  box.scrollIntoView({block: 'center'});
 }
 
 async function ctxAskMain() {
