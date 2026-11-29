@@ -1,0 +1,374 @@
+# -*- coding: utf-8 -*-
+"""orch_trim.py —— 把 messages 裁到能装进目标模型的上下文窗口
+
+★ 为什么单独一个文件：
+    两处都要用 —— orch_agent（--inherit-from 时）和 orch_contexts（展示时）。
+    放 orch_agent 里会让 orch_contexts 依赖一个 1400 行的文件。
+
+★ 为什么不能「简单删最早几条」（SOL 的原话）：
+    「不能简单删除最早若干条消息。可能删掉原始需求，
+     也可能留下孤立的 tool result，或留下没有对应结果的 tool call。」
+
+    所以必须：
+      ① **原始任务永远保留**（它在 system 里，不是 user！实测确认）
+      ② **assistant(tool_calls) 和 tool(result) 必须成对**
+      ③ 从**最老的一组**开始删（保留最近的）
+
+★ 什么是「一组」：
+    一轮完整的交互 =
+        assistant（可能带 tool_calls）
+      + 它触发的每条 tool 结果
+    拆散它就破坏了协议（模型会看到「调用了但没结果」或「有结果但没调用」）。
+
+估算 token 的方法：
+    没有 tokenizer 时，用「字符数 / 3.5」粗估。
+    中文约 1 字 = 1 token，英文约 4 字符 = 1 token，
+    代码和 JSON 介于两者之间。3.5 是偏保守（高估）的折中值 ——
+    **宁可多留余量，也不要真发出去时超限。**
+"""
+import io
+import json
+import os
+import sys
+
+
+def estimate_tokens(obj):
+    """粗估一段内容的 token 数。
+
+    ★ 为什么用「字符数 / 3.5」：
+      没有 tokenizer，只能估。3.5 是**偏保守**的（宁可高估）。
+      纯中文会低估约 3 倍（1 字 ≈ 1 token，1/3.5 ≈ 0.29），
+      但中文场景下 messages 里通常混着大量代码/JSON，整体接近。
+      ★ 重要：这个函数的用途是「保证不超限」，所以**高估比低估安全**。
+    """
+    if obj is None:
+        return 0
+    if isinstance(obj, str):
+        return int(len(obj) / 3.5) + 1
+    try:
+        return int(len(json.dumps(obj, ensure_ascii=False)) / 3.5) + 1
+    except Exception:
+        return int(len(str(obj)) / 3.5) + 1
+
+
+def _msg_tokens(m):
+    """一条消息的 token 估算（含 tool_calls）。"""
+    n = 4                      # 每条消息的固定开销（role 等）
+    n += estimate_tokens(m.get('content'))
+    for tc in (m.get('tool_calls') or []):
+        n += estimate_tokens(tc.get('function', {}).get('name'))
+        n += estimate_tokens(tc.get('function', {}).get('arguments'))
+        n += 4
+    return n
+
+
+def group_messages(messages):
+    """把 messages 切成「不可拆的组」。
+
+    返回 [(group_kind, [msg, ...]), ...]，其中 kind 是：
+      'head'   —— 开头的 system + 第一个 user（**原始任务，永远保留**）
+      'turn'   —— 一轮交互（assistant + 它的 tool 结果）
+      'loose'  —— 不属于任何组的（比如孤立的 user 推送、孤立的 tool）
+
+    ★ 成对规则：
+      assistant 带 tool_calls → 后面所有 tool_call_id 在它里面的 tool 消息
+      都属于**同一组**。中间如果插了别的东西，也一起进这组（保持顺序）。
+    """
+    if not messages:
+        return []
+
+    groups = []
+    i = 0
+    n = len(messages)
+
+    # ---- head：开头的连续 system，加上紧跟的第一个 user ----
+    head = []
+    while i < n and messages[i].get('role') == 'system':
+        head.append(messages[i])
+        i += 1
+    if i < n and messages[i].get('role') == 'user':
+        head.append(messages[i])
+        i += 1
+    if head:
+        groups.append(('head', head))
+
+    # ---- 其余按「assistant + 它的 tool 结果」分组 ----
+    while i < n:
+        m = messages[i]
+        role = m.get('role')
+
+        if role == 'assistant':
+            grp = [m]
+            want = set()
+            for tc in (m.get('tool_calls') or []):
+                if tc.get('id'):
+                    want.add(tc['id'])
+            i += 1
+            # 收集后续的 tool 结果（可能夹着别的，一起收进来保持顺序）
+            while i < n:
+                nxt = messages[i]
+                if nxt.get('role') == 'tool' and nxt.get('tool_call_id') in want:
+                    grp.append(nxt)
+                    want.discard(nxt.get('tool_call_id'))
+                    i += 1
+                    continue
+                # 还没收齐，但下一条不是我们要的 tool → 停止（避免吃掉下一轮）
+                break
+            groups.append(('turn', grp))
+            continue
+
+        if role == 'tool':
+            # 孤立的 tool（前面没有对应的 assistant）—— 单独成组，可删
+            groups.append(('loose', [m]))
+            i += 1
+            continue
+
+        # user / 其它
+        groups.append(('loose', [m]))
+        i += 1
+
+    return groups
+
+
+def trim_context(messages, max_tokens, keep_recent_turns=None):
+    """把 messages 裁到 max_tokens 以内。
+
+    返回 (裁剪后的 messages, report)
+      report = {
+        'before_tokens': N, 'after_tokens': N, 'max_tokens': N,
+        'dropped_groups': N, 'dropped_messages': N,
+        'kept_head': bool, 'truncated_head': bool,
+        'notes': [...]
+      }
+
+    ★ 裁剪顺序（从最老的开始）：
+        ① 先扔 'loose' 组（孤立的 user 推送 / 孤立的 tool）
+        ② 再扔老的 'turn' 组
+        ③ **head 永不删**（原始任务）—— 除非它自己就超限，那时截断它
+    """
+    report = {
+        'before_tokens': sum(_msg_tokens(m) for m in messages),
+        'max_tokens': max_tokens,
+        'dropped_groups': 0,
+        'dropped_messages': 0,
+        'kept_head': False,
+        'truncated_head': False,
+        'notes': [],
+    }
+
+    if not messages:
+        report['after_tokens'] = 0
+        return [], report
+
+    groups = group_messages(messages)
+    sizes = [sum(_msg_tokens(m) for _, g in [grp] for m in g)
+             for grp in groups]
+
+    # 总量够小 → 原样返回
+    total = sum(sizes)
+    if total <= max_tokens:
+        report['after_tokens'] = total
+        report['kept_head'] = any(k == 'head' for k, _ in groups)
+        return list(messages), report
+
+    # ---- 给 head 留位 ----
+    head_idx = None
+    head_size = 0
+    for idx, (kind, grp) in enumerate(groups):
+        if kind == 'head':
+            head_idx = idx
+            head_size = sizes[idx]
+            break
+
+    # head 自己就超限 → 截断 head（只留前 60% + 后 20%，中间省略）
+    if head_idx is not None and head_size > max_tokens:
+        hg = groups[head_idx][1]
+        sysmsg = hg[0]
+        content = sysmsg.get('content') or ''
+        budget_chars = int(max_tokens * 3.5 * 0.8)
+        if len(content) > budget_chars:
+            keep_head_c = int(budget_chars * 0.6)
+            keep_tail_c = int(budget_chars * 0.2)
+            new_content = (
+                content[:keep_head_c]
+                + '\n\n...（任务描述过长，中间省略 %d 字符）...\n\n' % (
+                    len(content) - keep_head_c - keep_tail_c)
+                + content[-keep_tail_c:]
+            )
+            notes = {'note': 'head_truncated'}
+            groups[head_idx] = ('head', [dict(sysmsg, content=new_content)] + hg[1:])
+            sizes[head_idx] = sum(_msg_tokens(m) for m in groups[head_idx][1])
+            report['truncated_head'] = True
+            report['notes'].append(
+                '原始任务描述太长，已截断（保留头 60% + 尾 20%）')
+
+    # ---- 从最老开始扔 ----
+    keep = [True] * len(groups)
+    cur = sum(sizes)
+
+    # ① 先扔 loose（除了 head）
+    for idx in range(len(groups)):
+        if cur <= max_tokens:
+            break
+        kind, grp = groups[idx]
+        if kind == 'loose':
+            keep[idx] = False
+            cur -= sizes[idx]
+            report['dropped_groups'] += 1
+            report['dropped_messages'] += len(grp)
+
+    # ② 再扔老的 turn（从前往后）
+    for idx in range(len(groups)):
+        if cur <= max_tokens:
+            break
+        kind, grp = groups[idx]
+        if kind == 'turn':
+            keep[idx] = False
+            cur -= sizes[idx]
+            report['dropped_groups'] += 1
+            report['dropped_messages'] += len(grp)
+
+    # ---- 组装 ----
+    out = []
+    for idx, (kind, grp) in enumerate(groups):
+        if keep[idx]:
+            out.extend(grp)
+    report['kept_head'] = (head_idx is not None and keep[head_idx])
+    report['after_tokens'] = sum(_msg_tokens(m) for m in out)
+
+    # 还是不达标（比如只剩 head 都超）→ 说明没法再删了
+    if report['after_tokens'] > max_tokens:
+        report['notes'].append(
+            '⚠ 删到只剩原始任务还是超限（%d > %d）—— 需要更长的上下文窗口，'
+            '或手动缩短任务描述' % (report['after_tokens'], max_tokens))
+
+    # 完整性自检：不能留下孤立的 tool_call / tool_result
+    ids_call, ids_res = set(), set()
+    for m in out:
+        for tc in (m.get('tool_calls') or []):
+            if tc.get('id'):
+                ids_call.add(tc['id'])
+        if m.get('role') == 'tool' and m.get('tool_call_id'):
+            ids_res.add(m['tool_call_id'])
+    orphan_calls = ids_call - ids_res
+    orphan_results = ids_res - ids_call
+    if orphan_calls:
+        report['notes'].append(
+            '★ 有 %d 个 tool_call 没有结果（裁剪破坏了协议）' % len(orphan_calls))
+    if orphan_results:
+        report['notes'].append(
+            '★ 有 %d 个 tool_result 没有对应的调用（裁剪破坏了协议）'
+            % len(orphan_results))
+    report['orphan_calls'] = len(orphan_calls)
+    report['orphan_results'] = len(orphan_results)
+
+    return out, report
+
+
+def self_check(messages):
+    """检查 messages 的协议完整性（裁剪后必须过）。返回问题列表。"""
+    problems = []
+    ids_call, ids_res = set(), set()
+    for i, m in enumerate(messages):
+        for tc in (m.get('tool_calls') or []):
+            cid = tc.get('id')
+            if not cid:
+                problems.append('[%d] tool_call 没有 id' % i)
+            else:
+                ids_call.add(cid)
+        if m.get('role') == 'tool':
+            rid = m.get('tool_call_id')
+            if not rid:
+                problems.append('[%d] tool 消息没有 tool_call_id' % i)
+            else:
+                ids_res.add(rid)
+    for c in (ids_call - ids_res):
+        problems.append('tool_call %s 没有结果' % c)
+    for r in (ids_res - ids_call):
+        problems.append('tool_result %s 没有对应调用' % r)
+    # 角色顺序：assistant(tool_calls) 必须在它对应的 tool 之前
+    seen = set()
+    for i, m in enumerate(messages):
+        if m.get('role') == 'tool':
+            rid = m.get('tool_call_id')
+            if rid not in seen:
+                problems.append('[%d] tool 结果出现在它的调用之前' % i)
+        for tc in (m.get('tool_calls') or []):
+            if tc.get('id'):
+                seen.add(tc['id'])
+    return problems
+
+
+# ---------------------------------------------------------------- 自测
+
+if __name__ == '__main__':
+    try:
+        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    except Exception:
+        pass
+
+    def mk_msg(role, content=None, tcs=None, tcid=None):
+        m = {'role': role}
+        if content is not None:
+            m['content'] = content
+        if tcs:
+            m['tool_calls'] = [
+                {'id': cid, 'type': 'function',
+                 'function': {'name': 'run', 'arguments': '{}'}}
+                for cid in tcs]
+        if tcid:
+            m['tool_call_id'] = tcid
+        return m
+
+    print('=== 造一个 10 轮的 messages ===')
+    msgs = [{'role': 'system', 'content': '原始任务：写一个计算器'},
+            {'role': 'user', 'content': '开始吧。'}]
+    for r in range(10):
+        msgs.append(mk_msg('assistant', tcs=['c%d' % r]))
+        msgs.append(mk_msg('tool', content='结果 %d' % r, tcid='c%d' % r))
+        msgs.append(mk_msg('assistant', content='第 %d 轮思考...' % r))
+    msgs.append(mk_msg('assistant', content='完成了'))
+
+    print('  共 %d 条消息' % len(msgs))
+    print('  估算 token: %d' % sum(_msg_tokens(m) for m in msgs))
+    print('  协议检查:', self_check(msgs) or '✓ 完好')
+
+    print()
+    print('=== 分组 ===')
+    for kind, grp in group_messages(msgs):
+        print('  %-6s %d 条  %s' % (kind, len(grp),
+                                    (grp[0].get('content') or '')[:40]))
+
+    print()
+    print('=== 裁剪到 100 token ===')
+    out, rep = trim_context(msgs, 100)
+    print('  before: %d token' % rep['before_tokens'])
+    print('  after : %d token' % rep['after_tokens'])
+    print('  扔了 %d 组 / %d 条消息'
+          % (rep['dropped_groups'], rep['dropped_messages']))
+    print('  head 保留:', rep['kept_head'])
+    print('  孤立的 call/result:', rep.get('orphan_calls'),
+          rep.get('orphan_results'))
+    print('  协议检查:', self_check(out) or '✓ 完好')
+    print('  notes:', rep['notes'] or '（无）')
+    print()
+    print('  保留下来的:')
+    for m in out:
+        print('    %-10s %s' % (m.get('role'),
+                                str(m.get('content'))[:50]))
+
+    print()
+    print('=== 边界：本来就不超限 ===')
+    out2, rep2 = trim_context(msgs, 999999)
+    print('  原样返回:', len(out2) == len(msgs))
+    print('  扔了 %d 组' % rep2['dropped_groups'])
+
+    print()
+    print('=== 边界：head 自己就超限 ===')
+    big = [{'role': 'system', 'content': 'X' * 10000},
+           {'role': 'user', 'content': '开始'}]
+    out3, rep3 = trim_context(big, 200)
+    print('  truncated_head:', rep3['truncated_head'])
+    print('  原 head 10000 字符 → 现在:',
+          len(out3[0].get('content', '')) if out3 else 0, '字符')
+    print('  notes:', rep3['notes'])
