@@ -568,7 +568,7 @@ def run_verify(verify_spec, workdir, timeout=300):
         # 现在：Popen + CREATE_NEW_PROCESS_GROUP，超时时用
         #   `taskkill /F /T /PID` 杀**整个进程树**（/T = tree）。
         #
-        # 只做 Windows（67doge67 2026-11-28 定的：「我们就只弄在 windows 系统里面呗」）。
+        # 只做 Windows（2026-11-28 定的：「我们就只弄在 windows 系统里面呗」）。
         # 非 Windows 上退回到 p.kill()（和原来的行为一样，不更差）。
         _popen_kw = dict(
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,

@@ -123,7 +123,7 @@ PAGE = r'''<!DOCTYPE html>
 <div class="wrap">
   <h1><span id="livedot" class="dot live"></span>编排面板<span style="font-size:11px;color:#3a4152;font-weight:400;margin-left:10px" title="页面版本标记 —— 看不到「停止」按钮时，对比这个号就知道是不是浏览器缓存了旧页面">v2026-11-29-0100（停止+超时提示版）</span></h1>
 
-    <!-- ★ 2026-11-28 加（67doge67的需求）：
+    <!-- ★ 2026-11-28 加（的需求）：
          「要把我们的用户面板这里的作用也标出来。就比如说我们用户面板
            可以让用户给模型换位置，他们的工位。也可以切换一些模式。」
 
@@ -177,7 +177,7 @@ PAGE = r'''<!DOCTYPE html>
   <!-- ===== 状态页 ===== -->
   <div id="page-status">
 
-    <!-- ★ 2026-11-29（67doge67的要求）：
+    <!-- ★ 2026-11-29（的要求）：
          「状态栏就只留正在跑什么，跑完了什么还有停止功能。」
          对话模式 / 自我迭代这些**配置**全挪到「设置」页了 ——
          状态页只负责**看**和**停**，不负责改配置。
@@ -197,7 +197,7 @@ PAGE = r'''<!DOCTYPE html>
     <h2>最近完成 <span id="nfin" style="color:var(--dim)"></span></h2>
     <div id="finished"></div>
 
-    <!-- ★ 2026-11-29：异步派出的任务单独一块（67doge67的要求）
+    <!-- ★ 2026-11-29：异步派出的任务单独一块（的要求）
          它们意味着「主对话没在等它」，和「正在跑」语义不同。
          没有异步任务时整块隐藏。 -->
     <div id="async-running" style="display:none">
@@ -290,7 +290,7 @@ PAGE = r'''<!DOCTYPE html>
   <div id="page-slots" style="display:none">
     <h2>工位 <span style="font-size:12px;color:#5a6273;font-weight:400">
     每个活坐哪个模型 —— 点下拉换人</span></h2>
-  <!-- ★ 2026-11-28 加（67doge67：「正在跑的时候能不能换」）：
+  <!-- ★ 2026-11-28 加（用户：「正在跑的时候能不能换」）：
        这是最容易误会的地方，所以写在最前面：
        换「评审员/门禁」立刻生效（每次评审都重读配置），
        但换「干活的模型」不影响已经在跑的那个任务
@@ -431,7 +431,7 @@ async function tick(){
     document.getElementById('updated').textContent = (d.updated||'—').replace('T',' ');
     const tasks = d.tasks||{};
     const list = Object.values(tasks);
-    // ★ 2026-11-29（67doge67的要求 + SOL 步骤 5）：
+    // ★ 2026-11-29（的要求 + SOL 步骤 5）：
     //   异步任务**不该混在「正在跑」里** —— 因为它们意味着
     //   「主对话没在等它」，语义完全不同。
     //   分开显示：sync 的进「正在跑」，async 的进「异步派出的」。
@@ -498,13 +498,13 @@ const MODE_DESC = {
        + '只在完全无状态的活上建议用。',
 };
 
-// ★ 2026-11-29（67doge67的要求）：
+// ★ 2026-11-29（的要求）：
 //   这里原本有 loadMode / renderMode / loadSelf / paintSelf
 //   和「对话模式」「自我迭代」两套按钮的事件绑定 —— 全删了。
 //
 //   为什么：那些是**配置**，应该在「设置」页改。
 //   同一个配置项在两处各有一套 UI，就是「改这边那边不动」的根源
-//   （67doge67 2026-11-29 报的 bug 正是这个）。
+//   （2026-11-29 报的 bug 正是这个）。
 //
 //   设置页读的是 defaults.contextMode / defaults.reviewSelf，
 //   走 /api/config/set，有白名单和类型校验。
@@ -520,7 +520,7 @@ function fmtTok(n) {
   return String(x);
 }
 
-// ===== 停止任务（2026-11-28 加，67doge67：「能停」那条）=====
+// ===== 停止任务（2026-11-28 加，用户：「能停」那条）=====
 //
 // ★ 两个「不是」：
 //   · 不是「立刻停」—— agent 要跑完当前这一步（可能是一次 LLM 调用）
@@ -570,7 +570,7 @@ document.addEventListener('click', (ev) => {
   }
 });
 
-// ===== 设置页（2026-11-28 加，67doge67：「专门加一个设置页」）=====
+// ===== 设置页（2026-11-28 加，用户：「专门加一个设置页」）=====
 //
 // 设计：
 //   · 每一项都由 SETTINGS 这个数组驱动（加一项只改数组，不改渲染逻辑）
@@ -735,7 +735,7 @@ async function loadSettings() {
           msg.textContent = d.msg || (d.ok ? '已保存' : '失败');
           msg.style.color = d.ok ? '#4ade80' : '#f87171';
         }
-        // ★ 2026-11-29（67doge67报的 bug）：
+        // ★ 2026-11-29（用户报的 bug）：
         //   「对话模式在状态面板和设置里面都有，而且这两个不同步。」
         //
         //   这里改的是 defaults.contextMode（设置页）。
@@ -890,7 +890,7 @@ async function loadSlots() {
 }
 
 function renderSlots(slots) {
-  // ★ 2026-11-28 加：把「已登记的模型」填进 select（67doge67的需求）
+  // ★ 2026-11-28 加：把「已登记的模型」填进 select（的需求）
   //
   //   数据来源：/api/models 的 data.known = [{provider, model, name}, ...]
   //   选项 value 用 `provider:model` —— 明确无歧义，splitModel 能直接解析。
@@ -920,7 +920,7 @@ function renderSlots(slots) {
       const ids = known.map(m => ((m.provider ? m.provider + ':' : '')
                                   + (m.model || '')));
 
-      // ★ 2026-11-28 修（67doge67：「我这里怎么会有 2 个 6.1SOL，我明明只有一个」）：
+      // ★ 2026-11-28 修（用户：「我这里怎么会有 2 个 6.1SOL，我明明只有一个」）：
       //
       //   老配置里存的是 `gpt-6.1-sol`（不带 provider），
       //   而 known 里登记的是 `mfopenai:gpt-6.1-sol` —— 字符串不一样。
@@ -989,7 +989,7 @@ function renderSlots(slots) {
       </div>
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
         <span style="font-size:12px;color:#8b93a5">现在坐着</span>
-        <!-- ★ 2026-11-28 改（67doge67的需求）：
+        <!-- ★ 2026-11-28 改（的需求）：
              「把他已经注册的模型变成一个拉表的，而不是他一个个写名字。
                而是变成选择题那样选选项，根据他自己填的模型来做。」
 
@@ -997,7 +997,7 @@ function renderSlots(slots) {
                · 下拉能选（选项 = /api/models 的 known，即他自己登记过的模型）
                · 同时**仍然能手填**（想临时试一个没登记过的模型时不用先去登记）
                · 原来的值如果不在列表里，会原样显示，不会丢 -->
-        <!-- ★ 2026-11-28 改（67doge67：「为什么只有一个选项」）：
+        <!-- ★ 2026-11-28 改（用户：「为什么只有一个选项」）：
              原来用 input + datalist —— 那是**输入提示**，不是选择列表。
              浏览器行为：输入框里有值时，下拉只显示**包含该文本**的选项
              → 当前值是 gpt-6.1-sol，下拉里就只剩 gpt-6.1-sol 一个。

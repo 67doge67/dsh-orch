@@ -146,7 +146,7 @@ def _run_py_test(rel_path, label, cat, timeout=300, quick=False):
 def check_readme(quick=False):
     """跑 tests/readme_check.py，验「README 里的声明和实际一致」。
 
-    ★ 为什么加这条（67doge67的原话）：
+    ★ 为什么加这条（原话）：
         「上一次就是因为。我们实际有 11 个，但是 readme 里面只有 10 个。」
       这不是一次性问题 —— 每次改代码（拆文件、加测试、改行数）
       README 就可能悄悄过期，而且没人会去核对。
@@ -364,7 +364,7 @@ def check_tools():
 
     # ①-a 面板 UI 冒烟：调用的名字 + 三种 origin 的读写（2026-11-28 加）
     #
-    # 为什么单独一条（67doge67点了几下按钮就挖出 5 个 bug）：
+    # 为什么单独一条（用户点了几下按钮就挖出 5 个 bug）：
     #   46 项体检 + 18 个测试 + CI 14 步 + 六轮外部评审，一个都没抓到。
     #   因为它们测的是「代码对不对」，用户测的是「按钮能不能用」。
     #

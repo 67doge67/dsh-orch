@@ -62,7 +62,7 @@ p = subprocess.run(
 **★ 保守选择：不改。** 因为：
 - 现在的行为是「最多等一次 LLM 调用」，不是「永远卡住」
 - 改 `call_llm` 的阻塞方式风险大（那是核心路径）
-- 67doge67不在场，选保守
+- 不在场，选保守
 
 
 ---
@@ -93,4 +93,4 @@ def call_llm(provider, model, messages, tools, max_tokens=8000, timeout=600)
 - 把 `call_llm` 的 `subprocess.run` 改成 `Popen` + 轮询（每 2 秒查取消标记）：
   能真正做到「2 秒内响应停止」，但那是**核心路径**改动，风险大
 
-**67doge67不在场 → 选保守（只改默认值，不动阻塞方式）。**
+**不在场 → 选保守（只改默认值，不动阻塞方式）。**
