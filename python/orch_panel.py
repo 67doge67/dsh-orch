@@ -329,7 +329,7 @@ class Handler(BaseHTTPRequestHandler):
                 scheme = (u.scheme or '').lower()
                 host = (u.hostname or '').lower()
 
-                # ★ 2026-11-28 修（从府主的 DevTools Console 截图看到的决定性证据）：
+                # ★ 2026-11-28 修（从67doge67的 DevTools Console 截图看到的决定性证据）：
                 #
                 #   报错原文：
                 #     Access to fetch at 'http://127.0.0.1:8765/ping'
@@ -493,7 +493,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({'ok': ok, 'msg': msg})
                 return
             if self.path.startswith('/api/status/cancel'):
-                # ★ 2026-11-28 加（府主：「能停」那条）
+                # ★ 2026-11-28 加（67doge67：「能停」那条）
                 #
                 # 请求停止一个正在跑的任务。分两步：
                 #   ① 写标记文件（这是**信号**，agent 靠它停）
@@ -567,7 +567,7 @@ class Handler(BaseHTTPRequestHandler):
                 })
                 return
             if self.path.startswith('/api/config/set'):
-                # ★ 2026-11-28 加（府主：「给我们的面板专门加一个设置页呗」）
+                # ★ 2026-11-28 加（67doge67：「给我们的面板专门加一个设置页呗」）
                 #
                 # 只允许改**白名单里的路径** —— 不是「任意 JSON 路径都能写」。
                 # 理由：
@@ -670,7 +670,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not oslots:
                     self._json({'ok': False, 'msg': 'orch_slots 没加载'}, 500)
                     return
-                # ★ 2026-11-28 修（府主报的：「每次点换人都报内部错误」）：
+                # ★ 2026-11-28 修（67doge67报的：「每次点换人都报内部错误」）：
                 #
                 #   原来调的是 `oslots.set_slot(...)` —— **这个名字不存在**。
                 #   orch_slots.py 是 orch_config 的兼容层，它导出的名字是：
@@ -679,7 +679,7 @@ class Handler(BaseHTTPRequestHandler):
                 #
                 #   所以「换人」按钮 100% 失败，报
                 #       module 'orch_slots' has no attribute 'set_slot'
-                #   —— 和府主截图一致。
+                #   —— 和67doge67截图一致。
                 #
                 #   ★ 为什么一直没被发现：torch_doctor / e2e_deliver 那些自检
                 #     都不走面板的这条路径（它们直接调 orch_deliver），
@@ -775,7 +775,7 @@ class Handler(BaseHTTPRequestHandler):
         # 所以给一个「只要能连通就回 200」的端点。它**故意不含任何数据**，
         # 只回 {ok, port}，所以不需要 token（没有信息可泄露）。
         # ===================================================================
-        # ★ 2026-11-29（府主的设计）：用户「检查过了」→ 熄灭橙色小点点
+        # ★ 2026-11-29（67doge67的设计）：用户「检查过了」→ 熄灭橙色小点点
         #
         # ★ 为什么**故意免 token**（和 /ping 一样）：
         #   这个请求来自 **DSH 页面里的 FAB**，而 token 是服务端嵌进
@@ -845,7 +845,7 @@ class Handler(BaseHTTPRequestHandler):
                         and v.get('status') in ('running', 'pending'))
                 except Exception:
                     _running = 0
-                # ★ 2026-11-29（府主的设计）：
+                # ★ 2026-11-29（67doge67的设计）：
                 #   「有任务完成，只要有一个完成，小点点就变成橙色。
                 #    直到被用户检查之后，才变回正在跑 / 待机的颜色。」
                 #
@@ -937,7 +937,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({'ok': False, 'msg': 'orch_slots 没加载'}, 500)
                 return
             try:
-                # ★ 2026-11-28 加（府主：「干活的时候被换了会有什么后果」）：
+                # ★ 2026-11-28 加（67doge67：「干活的时候被换了会有什么后果」）：
                 #
                 #   实测结论：换槽位**不会**让正在跑的任务报错或中断 ——
                 #   因为 agent 的模型是启动时 --model 定死的，它根本不看槽位。

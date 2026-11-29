@@ -406,7 +406,7 @@ def run_attempt(model, task, workdir, max_seconds, allow, extra_argv=None,
     if status_id:
         argv += ['--status-id', str(status_id)]
 
-    # ★ 2026-11-29（府主实测：「我把对话停了，那边还在继续跑」）：
+    # ★ 2026-11-29（67doge67实测：「我把对话停了，那边还在继续跑」）：
     #
     #   **三层孤儿**：
     #     DSH（Node）→ orch_deliver（Python）→ orch_agent（Python）
@@ -821,7 +821,7 @@ def main():
 
     # 状态面板：登记这次任务
     #
-    # ★★ 2026-11-29 修（府主：「我都没看见他们跑的状态」的真根因）：
+    # ★★ 2026-11-29 修（67doge67：「我都没看见他们跑的状态」的真根因）：
     #
     #   原来这里传的第 5 个参数是 `_guess_provider_safe(a.model)` ——
     #   而这个函数**从来没定义过**（全文件只有这一处调用，没有 def）。

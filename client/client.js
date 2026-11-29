@@ -138,7 +138,7 @@ async function discoverPanelUrl() {
  #${FAB_ID} .n {
           font-size: 11px; color: #6b6480;
         }
-        /* ★ 2026-11-29（府主的设计）：
+        /* ★ 2026-11-29（67doge67的设计）：
            有任务完成、但用户还没看过 → 小点点变橙色 + 慢闪。
            直到用户打开抽屉（算「检查过了」）才熄灭。
            为什么不做成「变绿/变红」：橙是「要你注意但不紧急」的通用语义，
@@ -337,7 +337,7 @@ async function discoverPanelUrl() {
         return f
       }
 
-      // ★ 2026-11-29（府主的设计）：把「已完成未看」标记清掉。
+      // ★ 2026-11-29（67doge67的设计）：把「已完成未看」标记清掉。
       //   调用时机：用户打开抽屉（= 他看到了）。
       async function markSeen() {
         try {
@@ -396,7 +396,7 @@ async function discoverPanelUrl() {
       function toggleDrawer(open) {
         const d = buildDrawer()
         const want = (typeof open === 'boolean') ? open : !drawerOpen
-        // ★ 2026-11-29（府主的设计）：打开抽屉 = 「我检查过了」→ 熄灭橙色。
+        // ★ 2026-11-29（67doge67的设计）：打开抽屉 = 「我检查过了」→ 熄灭橙色。
         //   放在**打开**时而不是关闭时：用户打开就是为了看结果，
         //   一打开就该算「看过了」，不用等他关掉。
         if (want) markSeen()
@@ -440,7 +440,7 @@ async function discoverPanelUrl() {
     if (!r.ok) throw new Error('HTTP ' + r.status)
     const d = await r.json()
     const n = Number(d && d.running) || 0
-    // ★ 2026-11-29（府主的设计）：「有任务完成、但用户还没看过」的数量。
+    // ★ 2026-11-29（67doge67的设计）：「有任务完成、但用户还没看过」的数量。
     //   优先级：**未看过的完成 > 正在跑 > 待机**
     //   因为「有东西完成了」更需要你知道，而「在跑」是个持续状态。
     const unseen = Number(d && d.unseen_done) || 0
@@ -477,7 +477,7 @@ async function discoverPanelUrl() {
       function buildFab() {
         if (fab) return fab
 
-        // ★ 2026-11-28 修（府主：「我这里怎么出现了两个编排按钮？点进去都是一模一样的」）
+        // ★ 2026-11-28 修（67doge67：「我这里怎么出现了两个编排按钮？点进去都是一模一样的」）
         //
         //   `if (fab) return fab` 只查**模块级变量**。
         //   如果这个 client plugin 被加载了两次（HMR 热更新没清掉旧实例、

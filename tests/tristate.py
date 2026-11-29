@@ -81,7 +81,7 @@ for _k in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy',
            'DSH_HOME'):
     ENV.pop(_k, None)
 
-# ★ 2026-11-29 修（府主：「我现在看见编排里面有 4 个，随便写个文件在跑」）：
+# ★ 2026-11-29 修（67doge67：「我现在看见编排里面有 4 个，随便写个文件在跑」）：
 #
 #   这个测试会真的跑 orch_deliver（要验三态 exit code），
 #   而 orch_deliver 会往 **真实** 的 ~/.dsh/orch-status.json 里登记任务。
