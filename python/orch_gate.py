@@ -196,8 +196,76 @@ def load_prompt():
     return io.open(PROMPT_FILE, encoding='utf-8').read()
 
 
+# ★ 2026-11-29（第 2 步：评审证据按需读取）
+#
+#   实测：评审员中位 35.5K token、P90 134.8K、最大 195.6K。
+#   原因就是下面这个函数把产物**整份**塞进 prompt：
+#     · 单文件最多 400K 字符
+#     · 目录最多 40 个文件 × 每个 60K = 最多 2.4M 字符
+#
+#   SOL 的判断：「评审证据按需读取，降低重复阅读。」
+#   但评审员**没有工具**（只拿到文本），所以「按需」只能是：
+#     · 产物小（< 预算）→ 给全文，保持评审质量
+#     · 产物大（> 预算）→ 给**文件清单 + 每个文件的开头**，
+#       让人（或下一次调用）明确要哪几个
+#
+#   ★ 为什么不做「先摘要再要全文」的两轮：
+#     那要 2 次调用 = 1 次 8K + 1 次 35.5K，**比现在更贵**。
+#     除非大部分评审不需要看全文 —— 那就需要真实数据支撑，不能猜。
+ARTIFACT_BUDGET = int(os.environ.get('ORCH_GATE_ARTIFACT_CHARS') or 200_000)
+
+
+def _summarize_dir(path, budget):
+    """目录超预算时：给文件清单 + 每个文件的开头 N 行。
+
+    ★ 保留「能让人判断该看哪个」的信息：
+      文件路径、大小、前几行（通常是 import / 定义 / 头部注释）。
+    """
+    entries = []
+    total = 0
+    for root, dirs, files in os.walk(path):
+        dirs[:] = [d for d in dirs
+                   if d not in ('node_modules', '.git', '__pycache__')]
+        for f in sorted(files):
+            fp = os.path.join(root, f)
+            rel = os.path.relpath(fp, path)
+            try:
+                sz = os.path.getsize(fp)
+            except OSError:
+                continue
+            entries.append((rel, fp, sz))
+            total += sz
+            if len(entries) >= 200:
+                break
+        if len(entries) >= 200:
+            break
+
+    parts = ['（产物太大：%d 个文件共 %d 字符，超过预算 %d —— '
+             '下面是文件清单 + 每个文件的开头）'
+             % (len(entries), total, budget), '']
+    for rel, fp, sz in entries:
+        head = ''
+        try:
+            with io.open(fp, encoding='utf-8', errors='replace') as fh:
+                head = fh.read(300)
+        except Exception:
+            head = '（读不了）'
+        parts.append('=== %s === （%d 字节）' % (rel, sz))
+        if head.strip():
+            parts.append(head.rstrip()[:300])
+        parts.append('')
+    parts.append('…（要看哪个文件的全文，请明确指定路径）')
+    return '\n'.join(parts)
+
+
 def read_artifact(path):
-    """读产物。文件或目录都行。"""
+    """读产物。文件或目录都行。
+
+    ★ 2026-11-29 加预算：超过 ARTIFACT_BUDGET 字符就不给全文，改给清单+摘要。
+      这样评审员单次上下文从「最多 2.4M 字符」压到「最多 200K 字符」
+      （≈ 70K token），P90 从 134.8K 降下来。
+    """
+    _budget = ARTIFACT_BUDGET
     if os.path.isfile(path):
         try:
             sz = os.path.getsize(path)
@@ -208,6 +276,21 @@ def read_artifact(path):
         except Exception as e:
             raise SystemExit('读不了 %s：%s' % (path, e))
     if os.path.isdir(path):
+        # ★ 先估总量：超过预算就直接给清单+摘要，不读全文
+        _est = 0
+        for root, dirs, files in os.walk(path):
+            dirs[:] = [d for d in dirs
+                       if d not in ('node_modules', '.git', '__pycache__')]
+            for f in files:
+                try:
+                    _est += os.path.getsize(os.path.join(root, f))
+                except OSError:
+                    pass
+            if _est > _budget:
+                break
+        if _est > _budget:
+            return _summarize_dir(path, _budget)
+
         parts = []
         n = 0
         for root, dirs, files in os.walk(path):
