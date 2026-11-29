@@ -627,22 +627,42 @@ class Handler(BaseHTTPRequestHandler):
                     # 转成「历史事件文本」+ 按相关度挑（复用现成的）
                     _hist, _rep = _chat6.messages_to_history_text(_msgs)
                     # 拼成一段可粘贴的话
+                    # ★ 2026-11-29（用户的要求，第二次修改）：
+                    #   「任务卡极简。因为你又不用干这件事。
+                    #     是外包工才要干具体干这个工作。」
+                    #
+                    #   → 任务卡**不再塞历史**。只给：
+                    #       · 编号（按需自己去查）
+                    #       · 用的什么模型
+                    #       · 上次一句话结论
+                    #       · 这次要做什么（用户填的）
+                    #
+                    #   ★ 为什么这样对：
+                    #     主模型是**调度**，不是执行。读完整历史纯属浪费 ——
+                    #     真要知道细节，用编号去查（orch_contexts.py show <id>）
+                    #     就够了，而且查的是**当时**那份，不会串。
+                    #
+                    #   ★ 历史仍然完整保存在归档里（~/.dsh/orch-contexts/<id>/），
+                    #     只是**不进任务卡**。
                     _L = []
-                    _L.append('【这是一个「带历史的新要求」—— 请先读历史，再按下面的要求做】')
+                    _L.append('【续做任务】')
                     _L.append('')
-                    _L.append('源任务: %s' % _found)
-                    _L.append('  模型: %s' % (_meta.get('model') or '?'))
-                    _L.append('  任务: %s' % (_meta.get('task_preview') or '?'))
-                    _L.append('  工作目录: %s' % (_meta.get('workdir') or '?'))
-                    _L.append('  结论: %s' % (_meta.get('conclusion') or '?'))
-                    _L.append('  轮数: %s' % (_meta.get('rounds') or '?'))
+                    _L.append('编号：%s' % _found)
+                    _L.append('模型：%s' % (_meta.get('model') or '?'))
+                    if _meta.get('workdir'):
+                        _L.append('目录：%s' % _meta['workdir'])
+                    _L.append('上次：%s' % (_meta.get('conclusion') or '?'))
                     _L.append('')
-                    _L.append('=== 那个任务的历史（只读背景，不是待办）===')
-                    _L.append(_hist)
-                    _L.append('=== 历史结束 ===')
-                    _L.append('')
-                    _L.append('【我这次的要求】')
+                    _L.append('要求：')
                     _L.append(_ask if _ask else '（这里填你要它做什么）')
+                    _L.append('')
+                    _L.append('---')
+                    _L.append('（这是给你做判断用的。如果只是接着派活，'
+                              '面板上「在这基础上继续做」更直接，不用经过你。）')
+                    _L.append('（要看那个任务的细节：'
+                              'python orch_contexts.py show %s）' % _found)
+                    _L.append('（历史不进这张卡，共 %d 条消息 / 归档在 %s）'
+                              % (len(_msgs), _found))
                     _text = chr(10).join(_L)
                     # ★ 2026-11-29：写到**固定目录**并存成可访问的条目
                     #   用户的要求：「把它变成一个链接，内容生成在一个固定的文件夹里面。」
