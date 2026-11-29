@@ -155,9 +155,53 @@ def _read():
         return {'updated': _now(), 'tasks': {}, 'finished_recent': []}
 
 
+_PROC_STARTED = None
+
+
+def _proc_started():
+    """本进程是什么时候起来的（Windows 会复用 pid，光记 pid 不够）。"""
+    global _PROC_STARTED
+    if _PROC_STARTED is None:
+        _PROC_STARTED = _now()
+    return _PROC_STARTED
+
+
 def _write(d):
-    """原子写（避免页面读到半个文件）。"""
+    """原子写（避免页面读到半个文件）。
+
+    ★★ 2026-11-29 修（SOL 指出的第二个洞）：
+      「状态文件里没有记录『这次写入来自哪个 attempt / 哪个进程』。
+        出问题时无法判断『这个终态是谁写的』。」
+
+      → 每次写都记一个 _writer：{pid, proc_started, at, changed_tids}
+
+      ★ 为什么记 proc_started 而不只记 pid：
+        Windows 会复用 pid。pid + 启动时间才能唯一定位一次运行。
+        今天为「旧 attempt 覆盖新 attempt」查了很久，如果有这个字段
+        就能一眼看出「这个终态是哪个进程在什么时候写的」。
+    """
     d['updated'] = _now()
+    try:
+        # 给每个 task 标「最后一次写它的是谁」
+        _stamp = '%d@%s' % (os.getpid(), _proc_started())
+        for _tk in (d.get('tasks') or {}).values():
+            if isinstance(_tk, dict):
+                _tk['written_by'] = _stamp
+        _tids = sorted((d.get('tasks') or {}).keys())
+        _prev = d.get('_writer') or {}
+        _prev_tids = set(_prev.get('changed_tids') or [])
+        d['_writer'] = {
+            'pid': os.getpid(),
+            'proc_started': _proc_started(),
+            'at': _now(),
+            'changed_tids': _tids,
+            # 上一轮的写入者（方便对比「谁覆盖了谁」）
+            'prev_pid': _prev.get('pid'),
+            'prev_at': _prev.get('at'),
+        }
+    except Exception:
+        # ★ 记录失败不能影响写盘本身
+        pass
     os.makedirs(os.path.dirname(STATUS_FILE), exist_ok=True)
     tmp = STATUS_FILE + '.tmp.' + uuid.uuid4().hex[:8]
     try:
@@ -822,6 +866,27 @@ def clear_cancel(tid):
         return True
     except FileNotFoundError:
         return False
+
+
+def who_wrote():
+    """诊断用：最近一次写入是谁（pid + 启动时间 + 改了哪些任务）。
+
+    ★ 用途（SOL 说的「出问题时无法判断这个终态是谁写的」）：
+      怀疑状态被覆盖时，先调这个看清「最后一次写的是谁、上一轮是谁」。
+    """
+    d = _read()
+    return {
+        'last_writer': d.get('_writer') or None,
+        'updated': d.get('updated'),
+        'task_count': len(d.get('tasks') or {}),
+        'tasks': {
+            tid: {
+                'status': t.get('status'),
+                'written_by': t.get('written_by'),
+            }
+            for tid, t in (d.get('tasks') or {}).items()
+        },
+    }
 
 
 if __name__ == '__main__':
