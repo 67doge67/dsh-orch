@@ -309,7 +309,23 @@ estart_panel.py
 
 ---
 
-## 八、下一步候选
+## 八、仓库卫生（发布后补的）
+
+| 修了什么 | 原因 |
+|---|---|
+| **LICENSE 能被识别成 MIT 了** | 原来中文署名说明**插在 MIT 文本中间**，GitHub 的识别器要求条款连续 → 显示 Other。现在把署名移到全文之后 |
+| **删了 82 KB 的备份文件** | 根目录 README.md.bak-20261129-split（80.2 KB），拆 README 时忘了删 |
+| **修了 5 个坏链接** | 根因都是「文件在 docs/ 里，却写成 docs/xxx」——history.md / sync.md / 
+elease-v1.0.2.md |
+| **加了自己的链接检查** | 
+eadme_check.py 第 8 项：全仓库 41 个内部链接，坏 0 个。以后改完跑体检就立刻知道 |
+
+**关于「5 组未合并的同名函数」：** 这不是遗漏，是 docs/dup-functions-audit.md 的**审计结论** ——
+「5 组全部不等价，不需要去重」「合并必然改变行为」。
+
+---
+
+## 九、下一步候选
 
 - `check.js` 的 description 结构统一
 - 面板「按状态筛」（verified_pass / fail / unverified）
