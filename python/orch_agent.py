@@ -1027,11 +1027,22 @@ def archive_context(job_id, model, provider, workdir, messages,
 
     # ---- meta.json（轻量索引，列表页只读这个）----
     try:
+        # ★ 2026-11-29 修（实测发现 list 里任务列显示「开始吧。」）：
+        #   真正的任务描述在 **system** 里（由 orch_deliver 传的 --task 生成），
+        #   而 user 第一条永远是「开始吧。」—— 用它当 preview 是错的。
+        #   优先 system，退而用第一条 user（老行为兜底）。
         _task = ''
         for m in messages:
-            if m.get('role') == 'user':
-                _task = (m.get('content') or '')[:200]
-                break
+            if m.get('role') == 'system':
+                _c = (m.get('content') or '').strip()
+                if _c:
+                    _task = _c[:200]
+                    break
+        if not _task:
+            for m in messages:
+                if m.get('role') == 'user':
+                    _task = (m.get('content') or '')[:200]
+                    break
         meta = {
             'schema_version': 1,
             'job_id': job_id,

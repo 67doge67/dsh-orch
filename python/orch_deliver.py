@@ -727,6 +727,34 @@ def _contexts_root():
     return os.path.join(home, 'orch-contexts')
 
 
+def backfill_conclusion(job_id, conclusion, mode='sync'):
+    """验收完把结论写回归档的 meta.json。
+
+    ★ 2026-11-29 加（实测发现 list 里「结论」列是空的）：
+      agent 归档的时候还不知道结论 —— 结论是 orch_deliver 验收后才定的。
+      所以这里补一次。
+
+    ★ 为什么不管失败：meta 写不了不影响交付（对话已经存好了），
+      但**要说出来** —— 静默失败正是这个项目反复栽的坑。
+    """
+    if not job_id:
+        return False
+    try:
+        p = os.path.join(_contexts_root(), job_id, 'meta.json')
+        if not os.path.exists(p):
+            return False
+        d = json.loads(io.open(p, encoding='utf-8').read())
+        d['conclusion'] = conclusion
+        d['mode'] = mode
+        io.open(p, 'w', encoding='utf-8', newline='\n').write(
+            json.dumps(d, ensure_ascii=False, indent=2))
+        return True
+    except Exception as e:
+        sys.stderr.write('[orch_deliver] 提示：回填结论到归档失败（%s）\n'
+                         % str(e)[:120])
+        return False
+
+
 def prepare_inherit(job_id, new_task, max_tokens, workdir):
     """读旧任务的归档 → 裁到预算 → 写成临时文件，返回路径（给 agent 的 --inherit-messages）。
 
@@ -1403,6 +1431,11 @@ def main():
         'tokens_in': tin,
         'tokens_out': tout,
     }
+
+    # ★ 2026-11-29：把结论回填到归档（agent 归档时还不知道）
+    if _tid:
+        backfill_conclusion(_tid, final_status,
+                            mode=getattr(a, 'mode', 'sync'))
 
     # ---- 人看的输出 ----
     if not a.json:
