@@ -202,6 +202,22 @@ PAGE = r'''<!DOCTYPE html>
       <div id="ctx-msgs" style="font-size:12px;max-height:60vh;overflow:auto;
            background:#0f1017;border:1px solid var(--line);border-radius:8px;
            padding:10px"></div>
+      <div id="ctx-chat" style="margin-top:14px;border-top:1px solid var(--line);padding-top:12px">
+        <div style="font-size:12px;color:var(--dim);margin-bottom:8px">
+          跟这个任务的模型聊两句（<b>只读回顾</b>：不读文件、不写文件、不跑命令）
+        </div>
+        <div id="ctx-chat-log" style="font-size:12px;max-height:32vh;overflow:auto;
+             background:#0b0c12;border:1px solid var(--line);border-radius:8px;
+             padding:10px;margin-bottom:8px;display:none"></div>
+        <div style="display:flex;gap:8px">
+          <input id="ctx-chat-in" placeholder="问它点什么…（回车发送）"
+                 style="flex:1;background:#0f1017;border:1px solid var(--line);
+                        border-radius:8px;padding:10px;color:inherit;font-size:12px"
+                 onkeydown="if(event.key==='Enter')ctxChatSend()">
+          <button class="btn" onclick="ctxChatSend()">发送</button>
+        </div>
+        <div id="ctx-chat-hint" style="font-size:11px;color:var(--dim);margin-top:6px"></div>
+      </div>
     </div>
   </div>
 
@@ -1592,6 +1608,60 @@ function ctxLoadMore() { ctxFetch(); }
 function ctxClose() {
   document.getElementById("ctx-viewer").style.display = "none";
   _ctxCur = null;
+}
+
+
+// ---- 聊天（B 方案，纯聊天）----
+let _ctxChatId = null, _ctxChatTurns = [];
+
+function _ctxChatRender() {
+  const box = document.getElementById("ctx-chat-log");
+  if (!_ctxChatTurns.length) { box.style.display = "none"; return; }
+  box.style.display = "";
+  box.innerHTML = _ctxChatTurns.map(function(t) {
+    const me = t.role === "user";
+    return '<div style="margin:6px 0">' +
+      '<span style="color:' + (me ? "#7dd3fc" : "#86efac") + '">' +
+      (me ? "你" : "它") + "：</span>" +
+      '<span style="white-space:pre-wrap;word-break:break-word">' +
+      _ctxEsc(t.content || "") + "</span></div>";
+  }).join("");
+  box.scrollTop = box.scrollHeight;
+}
+
+async function ctxChatSend() {
+  const inp = document.getElementById("ctx-chat-in");
+  const hint = document.getElementById("ctx-chat-hint");
+  const msg = (inp.value || "").trim();
+  if (!msg) return;
+  if (!_ctxCur) { alert("先点开一个任务"); return; }
+  inp.value = "";
+  hint.textContent = "思考中…";
+  try {
+    const r = await fetch("/api/contexts/chat", {
+      method: "POST",
+      headers: {"X-Orch-Token": PANEL_TOKEN,
+                "Content-Type": "application/json"},
+      body: JSON.stringify({id: _ctxCur, msg: msg, chat_id: _ctxChatId || ""})
+    });
+    const d = await r.json();
+    if (!d.ok) {
+      hint.innerHTML = '<span style="color:#f87171">' +
+        _ctxEsc(d.msg || "失败") + "</span>" +
+        (d.retryable ? " （可以再发一次）" : "");
+      return;
+    }
+    _ctxChatId = d.chat_id;
+    _ctxChatTurns = d.turns || [];
+    _ctxChatRender();
+    const m = d.meta || {};
+    hint.textContent = (d.saved ? "已保存" : "⚠ 没保存成功（关闭页面就没了）") +
+      (m.wanted_tools ? " · 模型尝试调用工具但被拦下了" : "") +
+      (m.history_chars ? " · 历史 " + m.history_chars + " 字符" : "");
+  } catch (e) {
+    hint.innerHTML = '<span style="color:#f87171">请求失败：' +
+      _ctxEsc(String(e)) + "</span>";
+  }
 }
 
 async function ctxContinue() {

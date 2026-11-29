@@ -504,6 +504,89 @@ class Handler(BaseHTTPRequestHandler):
             #
             #   ★ 起的是一个**新任务**（新 job_id / 新预算 / 新验收），
             #     旧历史只是背景。所以这里**必须**拿到新的 verify。
+            # ★ 2026-11-29（B 方案）：跟历史任务聊两句（纯聊天，不执行工具）
+            #
+            #   用户：「但是没有单独在那里面和他进行对话的能力。」
+            #
+            #   ★★ 安全边界（SOL 的原话）：
+            #     「不是只在提示词里写『不要用工具』，
+            #      而是请求侧禁用、后端也不调度执行。」
+            #   → orch_chat.call_chat_llm **不传 --tools-file**（已实测确认
+            #     llm_chat.py 不传就不带工具），而且这个文件里没有任何执行器。
+            if self.path.startswith('/api/contexts/chat'):
+                try:
+                    import orch_chat as _ch
+                    import orch_contexts as _oc5
+                    import uuid as _uuid
+                    _jid = str(data.get('id') or '').strip()
+                    _msg = str(data.get('msg') or '').strip()
+                    _chat_id = str(data.get('chat_id') or '').strip()
+                    if not _jid or not _msg:
+                        self._json({'ok': False,
+                                    'msg': '缺少 id 或 msg'}, 400)
+                        return
+                    # 读归档
+                    _rows = _oc5.scan()
+                    _hit = [r for r in _rows
+                            if r[1] == _jid or r[1].startswith(_jid)]
+                    if not _hit:
+                        self._json({'ok': False,
+                                    'msg': '找不到 %s' % _jid}, 404)
+                        return
+                    _d, _found, _meta, _sz, _age = _hit[0]
+                    _mp = os.path.join(_d, 'messages.json')
+                    if not os.path.exists(_mp):
+                        self._json({'ok': False,
+                                    'msg': '这个归档没有 messages.json'}, 404)
+                        return
+                    _raw = json.loads(io.open(_mp, encoding='utf-8').read())
+                    _msgs = _raw.get('messages') or []
+                    # 转成「历史事件文本」（不是原样发，SOL 的要求）
+                    _hist, _rep = _ch.messages_to_history_text(_msgs)
+                    # 之前的聊天轮次（同一个 chat_id 就接着聊）
+                    if not _chat_id:
+                        _chat_id = _uuid.uuid4().hex[:12]
+                    _prev = _ch.load_chat(_found, _chat_id) or {}
+                    _turns = _prev.get('turns') or []
+                    # 组装（纯文本，无任何 tool 字段）
+                    _req = _ch.build_chat_messages(
+                        _hist, _ch.build_chat_system(_meta.get(
+                            'task_preview') or ''),
+                        _turns, _msg)
+                    # 模型：默认沿用归档里的
+                    _model = _meta.get('model') or 'deepseek:deepseek-chat'
+                    import orch_agent as _oa2
+                    _prov, _m = _oa2.split_model(_model)
+                    _ans, _err, _cmeta = _ch.call_chat_llm(
+                        _prov, _m, _req)
+                    if _err:
+                        # 不静默：失败要让人看见并重试
+                        self._json({'ok': False, 'msg': _err,
+                                    'retryable': True}, 500)
+                        return
+                    # 存聊天（不碰 messages.json）
+                    import time as _t2
+                    _now = _t2.strftime('%Y-%m-%dT%H:%M:%S')
+                    _turns = _turns + [
+                        {'role': 'user', 'content': _msg, 'at': _now},
+                        {'role': 'assistant', 'content': _ans, 'at': _now},
+                    ]
+                    _saved = _ch.save_chat(_found, _chat_id, _turns)
+                    self._json({
+                        'ok': True, 'chat_id': _chat_id,
+                        'answer': _ans, 'turns': _turns,
+                        'saved': bool(_saved),
+                        'meta': {'wanted_tools': _cmeta.get('wanted_tools'),
+                                 'seconds': _cmeta.get('seconds'),
+                                 'history_chars': _rep.get('total_chars'),
+                                 'history_omitted': _rep.get('omitted_items')},
+                    })
+                except Exception as _e_chat:
+                    self._json({'ok': False,
+                                'msg': '聊天失败：%s' % str(_e_chat)[:200]},
+                                500)
+                return
+
             if self.path.startswith('/api/contexts/continue'):
                 try:
                     import subprocess as _sp
