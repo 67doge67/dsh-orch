@@ -1378,6 +1378,9 @@ function renderCustom(list) {
     btn.addEventListener('click', async () => {
       const [prov, model] = btn.getAttribute('data-del').split('|');
       if (!confirm(model ? `删模型 ${model}？` : `删整个 provider ${prov}（含它的 key）？`)) return;
+      // ★ 2026-11-29 防连点（用户：「闲得没事可能连着点好几次」）
+      //   ★ 这是模型页签里唯一漏的一个 —— 其它（测试/探测/加模型）本来就有 btn.disabled
+      if (!guard(btn, 2000)) return;
       const r = await fetch('/api/models/remove', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({provider: prov, model: model || null}),
