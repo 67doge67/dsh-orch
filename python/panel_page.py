@@ -512,6 +512,9 @@ document.querySelectorAll('.tab').forEach(btn => {
     document.getElementById('page-slots').style.display = t === 'slots' ? '' : 'none';
     document.getElementById('page-usage').style.display = t === 'usage' ? '' : 'none';
     document.getElementById('page-settings').style.display = t === 'settings' ? '' : 'none';
+    // ★ 2026-11-29 补：加页签时漏了这一行 —— 切到「上下文」时
+    //   其他页面全隐藏、而 page-contexts 一直是 display:none → 一片空白。
+    document.getElementById('page-contexts').style.display = t === 'contexts' ? '' : 'none';
     if (t === 'models') loadModels();
     if (t === 'slots') loadSlots();
     if (t === 'usage') loadUsage();
