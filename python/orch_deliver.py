@@ -712,6 +712,71 @@ def run_async_mode(a):
     return 0
 
 
+def normalize_args(a):
+    """把命令行参数整理成可直接用的形态。返回 (workdir, err_code)。
+
+    ★ 2026-11-29 从 main 提取（优化第 2 步第二刀，SOL 说的「参数归一化」）。
+
+    ★ 做了什么（四件，全是不改语义的整理）：
+      ① --task-file → 读进 a.task（命令行塞不下多行）
+      ② 校验 a.task 非空
+      ③ --verify-file → 读进 a.verify
+      ④ --fallback-model 与 --max-attempts 矛盾时警告
+      ⑤ --workdir → 绝对路径 + normpath + 建目录
+
+    ★★ 为什么返回 workdir（而不是像上一个函数那样什么都不返回）——
+       这是上次失败教训的应用：
+       我先 grep 了「这段定义的局部变量后面还有谁在用」，
+       发现 `workdir` 后面被用了 **31 处**（L888 / L915 / L924 ...）。
+       所以它必须**返回**出去，不能吞在函数里。
+
+    ★ 行为完全不变：
+      · 找不到 task 文件 → (None, 2)
+      · task 为空        → (None, 2)
+      · 找不到 verify 文件 → (None, 2)
+      · 正常             → (workdir, None)
+
+    ★ 注意：**async 分流不在这里**（它在 main 里，紧跟本函数调用之后）。
+      因为 run_async_mode 要用完整的 a，那是流程控制不是参数整理。
+    """
+    # ① 长任务描述从文件读（命令行塞不下多行文本）
+    if a.task_file:
+        if not os.path.exists(a.task_file):
+            print('ERR 找不到任务文件：%s' % a.task_file, file=sys.stderr)
+            return None, 2
+        a.task = io.open(a.task_file, encoding='utf-8',
+                         errors='replace').read()
+    # ② 校验
+    if not a.task:
+        print('ERR 要 --task 或 --task-file', file=sys.stderr)
+        return None, 2
+
+    # ③ 验收命令从文件读
+    if a.verify_file:
+        if not os.path.exists(a.verify_file):
+            print('ERR 找不到验收命令文件：%s' % a.verify_file,
+                  file=sys.stderr)
+            return None, 2
+        a.verify = io.open(a.verify_file, encoding='utf-8',
+                           errors='replace').read().strip()
+
+    # ④ 参数自相矛盾时明确说，别默默忽略
+    if a.fallback_model and a.max_attempts < 2:
+        print('[警告] 传了 --fallback-model 但 --max-attempts=%d，升级不会发生'
+              % a.max_attempts, file=sys.stderr)
+
+    # ⑤ workdir 归一化
+    if os.path.isabs(a.workdir):
+        workdir = a.workdir
+    else:
+        # 用调用者的当前目录，不是脚本所在目录。
+        # （原来是 HERE，会让 `--workdir ./test` 跑到脚本目录下）
+        workdir = os.path.abspath(a.workdir)
+    workdir = os.path.normpath(workdir)
+    os.makedirs(workdir, exist_ok=True)
+    return workdir, None
+
+
 def warn_if_real_repo(repo_hits, workdir, force_real_repo, json_mode):
     """真项目就警告/拒绝。返回 2 = 拒绝，None = 继续。
 
@@ -831,41 +896,18 @@ def main():
                          '测试时换成替身可以做确定性故障注入。')
     a = ap.parse_args()
 
-    # 长任务描述从文件读（命令行塞不下多行文本）
-    if a.task_file:
-        if not os.path.exists(a.task_file):
-            print('ERR 找不到任务文件：%s' % a.task_file, file=sys.stderr)
-            return 2
-        a.task = io.open(a.task_file, encoding='utf-8', errors='replace').read()
-    if not a.task:
-        print('ERR 要 --task 或 --task-file', file=sys.stderr)
-        return 2
+    # ★ 2026-11-29 参数归一化提取成函数（优化第 2 步第二刀，行为完全不变）
+    #   ★ workdir 必须接出来 —— 后面 31 处要用（这是上次提取失败的教训）
+    workdir, _nerr = normalize_args(a)
+    if _nerr is not None:
+        return _nerr
 
     # ★ 2026-11-29：async 模式分流。
     #   放在这里（而不是 parse_args 之后）是因为：
-    #   a.task 要等到 --task-file 读完之后才有值。
+    #   a.task 要等到 --task-file 读完之后才有值（normalize_args 里读了）。
     #   子进程跑的还是下面那套 sync 逻辑（三层阻塞照旧）。
     if getattr(a, 'mode', 'sync') == 'async':
         return run_async_mode(a)
-    if a.verify_file:
-        if not os.path.exists(a.verify_file):
-            print('ERR 找不到验收命令文件：%s' % a.verify_file, file=sys.stderr)
-            return 2
-        a.verify = io.open(a.verify_file, encoding='utf-8', errors='replace').read().strip()
-
-    # 参数自相矛盾时明确说，别默默忽略
-    if a.fallback_model and a.max_attempts < 2:
-        print('[警告] 传了 --fallback-model 但 --max-attempts=%d，升级不会发生'
-              % a.max_attempts, file=sys.stderr)
-
-    if os.path.isabs(a.workdir):
-        workdir = a.workdir
-    else:
-        # 用调用者的当前目录，不是脚本所在目录。
-        # （原来是 HERE，会让 `--workdir ./test` 跑到脚本目录下，不是你以为的地方）
-        workdir = os.path.abspath(a.workdir)
-    workdir = os.path.normpath(workdir)
-    os.makedirs(workdir, exist_ok=True)
 
     attempts = []
     T0 = time.time()

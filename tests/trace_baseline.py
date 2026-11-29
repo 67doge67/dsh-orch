@@ -95,17 +95,29 @@ def _mk_check(tmpdir, should_pass=True):
 
 
 def _norm_str(s):
-    """把字符串里的路径/时间戳换成占位符。
+    r"""把字符串里的路径/时间戳换成占位符。
 
-    ★ 2026-11-29：第一版只按 key 名单规范化，结果 verifier_snapshot 的
-    key 是**完整路径**（临时目录每次不同）→ 全被当成「行为变了」，全是误报。
-    所以还要在**值**这一层做替换。
+    ★ 2026-11-29 第五版（前四版都错，这条链踩得够长了）：
+      ① 只按 key 名单规范化 → verifier_snapshot 的 key 是路径，漏了
+      ② 正则写成 r'\\\\b...' → 匹配字面量「反斜杠+b」
+      ③ 用 \b 做词边界 → 文件名 `_1795...` 前面是下划线，不算边界
+      ④ 修  时把反斜杠写成了**双份**（r'[\\\\\\\\/]' 在正则里是
+         「两个反斜杠」）→ 路径根本没匹配上，函数等于空转
+      ⑤（这版）反斜杠只用一层：r'[\\\\/]' = 正则的「反斜杠或斜杠」
+
+    ★ 教训：**在 raw string 里写正则，反斜杠**只写一层**。
+      每多套一层转义（脚本字符串 → 正则字符串），就多一倍风险。
     """
     import re as _re
-    s = _re.sub(r'trace-[a-z]+-[a-z0-9]+', '<tmp>', s)
-    s = _re.sub(r'tmp[a-z0-9_]{8,}', '<tmp>', s)
-    s = _re.sub(r'\b1[6-9]\d{11}\b', '<ms>', s)
-    s = _re.sub(r'\b1[6-9]\d{8}\b', '<sec>', s)
+    # ① 整个 ...Temp\<名字> 段（含盘符/用户名）→ <tmpdir>
+    s = _re.sub(r'[A-Za-z]:[\\\\/][^\s]*?[\\\\/]Temp[\\\\/][^\s\\\\/]+',
+                '<tmpdir>', s)
+    # ② 剩下的裸临时目录名
+    s = _re.sub(r'\btrace-[a-z]+-[a-z0-9_]+\b', '<tmpdir>', s)
+    s = _re.sub(r'\btmp[a-z0-9_]{6,}\b', '<tmpdir>', s)
+    # ③ 时间戳：13 位毫秒 / 10 位秒
+    s = _re.sub(r'(?<!\d)1[6-9]\d{11}(?!\d)', '<ms>', s)
+    s = _re.sub(r'(?<!\d)1[6-9]\d{8}(?!\d)', '<sec>', s)
     return s
 
 
@@ -120,6 +132,14 @@ def _norm(obj, key=''):
             kk = k
             if ('\\' in kk or '/' in kk or 'temp' in kk.lower()):
                 kk = _norm_str(kk)
+            # ★ 2026-11-29：规范化后 key 可能撞车（两个不同临时目录
+            #   → 同一个 <tmpdir> 前缀）→ 后者覆盖前者，表现为「一个 None
+            #   一个有值」。撞了就加序号码，保住两个。
+            if kk in out:
+                _i = 2
+                while ('%s#%d' % (kk, _i)) in out:
+                    _i += 1
+                kk = '%s#%d' % (kk, _i)
             out[kk] = _norm(v, k)
         return out
     if isinstance(obj, list):
