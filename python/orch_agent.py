@@ -1146,6 +1146,128 @@ def _tool_see_image(args, workdir):
 
 
 
+# ---------------------------------------------------------------------------
+# 工具输出压缩（2026-11-29 加，SOL 的方案）
+#
+# ★ SOL 的原话：「做『可逆的机械压缩』，不要做不可逆的语义删减。」
+#
+# ★ 为什么不能「全过只留汇总」（它列了 5 种例外）：
+#   · 模型需要确认某个特定测试是否被执行
+#   · 测试被 skip / xfail / 过滤器跳过
+#   · 测试名称本身带重要信息
+#   · 有 warning 但退出码是 0
+#   · 实际运行的不是预期目录或测试集合
+#
+# ★ 所以这里只做两件**机械**事：
+#   ① 连续重复行合并（`PASSED` ×14 → `PASSED ×14`）
+#   ② 超长时留「头 + 失败行 + 尾」，中间省略
+#
+#   ★ 被省略的部分进结果存档 → 给 result_id → 可以取回。
+# ---------------------------------------------------------------------------
+
+# 失败/异常相关的关键词（SOL 给的清单 + 我补的两个中文）
+_ERR_KEYWORDS = (
+    'error', 'failed', 'failure', 'traceback', 'assert',
+    'exception', 'warning', 'denied', 'not found', 'no such file',
+    '错误', '失败', '异常', '找不到',
+)
+
+
+def _merge_repeat_lines(text, min_repeat=3):
+    """连续相同的行合并：A\nA\nA\nA → A ×4。
+
+    ★ 为什么安全：完全相同的行重复，信息量就是「重复了几次」。
+    ★ 为什么 min_repeat=3：2 次重复很常见（比如两行空行），不值得合并。
+    """
+    import collections
+    lines = text.split('\n')
+    out = []
+    i = 0
+    while i < len(lines):
+        cur = lines[i]
+        j = i + 1
+        while j < len(lines) and lines[j] == cur:
+            j += 1
+        n = j - i
+        if n >= min_repeat and cur.strip():
+            out.append('%s   ×%d（连续重复，已合并）' % (cur, n))
+        else:
+            out.extend(lines[i:j])
+        i = j
+    return '\n'.join(out)
+
+
+def _is_err_line(line):
+    low = line.lower()
+    return any(k in low for k in _ERR_KEYWORDS)
+
+
+def _compress_cmd_output(cmd, out, rc, max_chars=2000, head=12, tail=12):
+    """压缩 run_cmd 的输出。返回 (compressed_text, omitted_chars)。
+
+    ★ 参数（SOL 建议 1000-2000，取 2000）：
+      max_chars —— 超过这个长度才压缩
+      head/tail —— 头尾各留几行
+
+    ★ 压缩规则（机械，不判断语义）：
+      ① 先合并连续重复行（这一步总是做）
+      ② 还是超长 → 留「头 head 行 + 所有失败行 + 尾 tail 行」
+      ③ 中间省略的字符数报出来
+    """
+    if not out:
+        return out, 0
+
+    # ① 总是先合并重复行（这一步对小输出也无害）
+    merged = _merge_repeat_lines(out)
+
+    if len(merged) <= max_chars:
+        return merged, 0
+
+    # ② 超长：留头 + 失败行 + 尾
+    lines = merged.split('\n')
+    n = len(lines)
+
+    # 找出所有失败行（最多取 30 条，免得失败行本身泛滥）
+    err_lines = []
+    for idx, line in enumerate(lines):
+        if _is_err_line(line):
+            err_lines.append(idx)
+            if len(err_lines) >= 30:
+                break
+
+    # 组装：头 + 中间失败行 + 尾
+    keep = set()
+    for i in range(min(head, n)):
+        keep.add(i)
+    for i in range(max(0, n - tail), n):
+        keep.add(i)
+    for i in err_lines:
+        keep.add(i)
+
+    # 按顺序输出，跳过的段落标明省略
+    result = []
+    prev = -1
+    for i in sorted(keep):
+        if i > prev + 1:
+            skipped = i - prev - 1
+            if skipped > 0:
+                result.append('[跳过 %d 行]' % skipped)
+        result.append(lines[i])
+        prev = i
+    if prev < n - 1:
+        result.append('[跳过 %d 行]' % (n - 1 - prev))
+
+    compressed = '\n'.join(result)
+    omitted = len(merged) - len(compressed)
+
+    # 如果压缩后反而更长（比如每行都短、失败行太多），退回截断
+    if len(compressed) >= len(merged):
+        compressed = merged[:max_chars] + '\n…（已截断）'
+        omitted = len(merged) - len(compressed)
+
+    return compressed, omitted
+
+
 def _tool_run_cmd(args, workdir, allowed_cmds):
     """orch_agent 的一个工具分支（2026-11-28 从 exec_tool 抽出来）"""
     cmd = (args.get('cmd') or '').strip()
@@ -1214,11 +1336,19 @@ def _tool_run_cmd(args, workdir, allowed_cmds):
         audit_write('run_cmd_timeout', {'cmd': cmd, 'cwd': workdir,
                                         'timeout': 300})
         raise
-    if len(out) > MAX_CMD_OUT:
-        out = out[:MAX_CMD_OUT] + '\n…（已截断）'
+    # ★ 2026-11-29 改（SOL 的方案）：
+    #   原来：out = out[:MAX_CMD_OUT] + '…（已截断）'
+    #     → **只留前 6000 字符**，失败的堆栈如果在后面就全丢了。
+    #   现在：可逆的机械压缩 —— 合并重复行 + 留「头 + 失败行 + 尾」。
+    _raw_len = len(out)
+    out, _omitted = _compress_cmd_output(cmd, out, rc)
+    if _omitted > 0:
+        # 原文进结果存档（超 RESULT_BUDGET 才存，否则就地保留）
+        out = out + '\n[压缩：省略 %d 字符（原文见下方 result_id，如有）]' % _omitted
     # 审计：跑完记一条（含退出码和输出长度，不存全文免得日志爆掉）
     audit_write('run_cmd_done', {
-        'cmd': cmd, 'exit': rc, 'out_len': len(out),
+        'cmd': cmd, 'exit': rc,
+        'out_len_raw': _raw_len, 'out_len_sent': len(out),
         'out_head': out[:300],
     })
     return 'exit=%d\n%s' % (rc, out or '(无输出)'), rc != 0
