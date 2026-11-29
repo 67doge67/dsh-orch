@@ -424,8 +424,16 @@ def cleanup_abandoned(max_age_seconds=0, true_grace=60):
                     t0 = _dt.datetime.strptime(started, '%Y-%m-%dT%H:%M:%S')
                     if now - t0.timestamp() < max_age_seconds:
                         continue
-                except Exception:
-                    pass
+                except Exception as _e_t0:
+                    # ★ 2026-11-29（同 SOL 框架）：
+                    #   started 解析不了 → **不跳过**，继续往下清理（标 abandoned）。
+                    #   这个行为本身是对的（坏记录不该永远卡着），
+                    #   但**必须留痕** —— 万一是个还有效的任务因为格式坏了被误清，
+                    #   事后要能查到原因。
+                    import sys as _s_t0
+                    _s_t0.stderr.write(
+                        '[orch_status] 提示：任务 %s 的 started 格式不对（%s），'
+                        '按超龄处理。\n' % (tid, str(_e_t0)[:60]))
             t['state'] = 'abandoned'
             t['conclusion'] = 'unverified'
             t['status'] = 'error'

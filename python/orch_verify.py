@@ -593,8 +593,24 @@ def run_verify(verify_spec, workdir, timeout=300):
                     pass
             try:
                 p.kill()
-            except Exception:
-                pass
+            except Exception as _e_kill:
+                # ★ 2026-11-29（按 SOL 的分级框架：这是「关键操作失败」）：
+                #
+                #   taskkill（L589）和 p.kill() 是**两层保险**。
+                #   上层 taskkill 失败还可以忍（它只是更彻底），
+                #   但**下层也失败 = 这个进程根本没杀掉** → 会变孤儿继续跑。
+                #
+                #   孤儿进程的后果：还在占着 workdir、可能继续写产物、
+                #   继续烧模型的钱。所以必须让人知道。
+                # ★ 这个文件**没有 import sys** —— 所以这里必须就地 import
+                #   （我第一版直接写 sys.stderr.write → 会 NameError，
+                #    而且只在「超时+杀进程失败」时才触发，测试抓不到）
+                import sys as _sys_k
+                _sys_k.stderr.write(
+                    '[orch_verify] 严重：验收超时后杀不掉进程 pid=%s'
+                    '（%s: %s）。它可能还在跑，需要手动检查。\n'
+                    % (getattr(p, 'pid', '?'), type(_e_kill).__name__,
+                       str(_e_kill)[:100]))
             # 收一下已经产出的输出（最多再等 3 秒）
             try:
                 out_b, err_b = p.communicate(timeout=3)
