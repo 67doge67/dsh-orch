@@ -1699,100 +1699,7 @@ def print_once():
     print('=' * 66)
 
 
-# ---------------------------------------------------------------------------
-# 单实例锁（2026-11-29 加，用户：「让面板只有一个竞争跑」）
-#
-# ★ 根因：panel.autoPort 让第二个进程自动换端口 → 都能活着。
-#   实测积累到 3 个进程（17:30 / 17:40 / 18:00），
-#   谁占 8765 谁说了算，其余的是僵尸。
-#
-# ★ 用文件锁而不是 PID 文件：
-#   PID 文件「进程死了但文件还在」（重启后 PID 可能复用）；
-#   文件锁由操作系统维护 —— **进程一死锁自动释放**。
-# ---------------------------------------------------------------------------
-
-_SINGLE_LOCK_HANDLE = None   # 全局持有，进程活着锁就在
-
-
-def _acquire_single_instance():
-    """尝试拿单实例锁。返回 (ok, msg)。
-
-    ok=True  → 拿到了，继续启动
-    ok=False → 已有实例在跑，调用方应该退出
-    """
-    global _SINGLE_LOCK_HANDLE
-    lock_path = os.path.join(
-        os.environ.get('DSH_HOME')
-        or os.path.join(os.path.expanduser('~'), '.dsh'),
-        'orch-panel.lock')
-    try:
-        os.makedirs(os.path.dirname(lock_path), exist_ok=True)
-    except OSError:
-        pass
-
-    try:
-        # ★ 2026-11-29 修：原来用 'a+b' —— 但追加模式下**文件指针在末尾**，
-        #   两次加锁锁的不是同一个字节 → 同一进程内两次都成功。
-        #   改成 'r+b'（不存在就建），并**明确 seek(0) 锁第 0 字节**。
-        if not os.path.exists(lock_path):
-            io.open(lock_path, 'wb').close()
-        fh = io.open(lock_path, 'r+b')
-    except OSError as e:
-        # 打不开锁文件 → 不阻塞启动（宁可多跑，别起不来）
-        return True, '（锁文件打不开：%s，跳过单实例检查）' % str(e)[:60]
-
-    try:
-        fh.seek(0)
-        if os.name == 'nt':
-            import msvcrt
-            # LK_NBLCK = 非阻塞独占锁；锁「第 0 字节」
-            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except (OSError, IOError):
-        # 拿不到锁 → 已有实例
-        # 读一下对方写的 PID（只是提示用，不作为判据）
-        other = ''
-        try:
-            fh.seek(0)
-            other = fh.read(64).decode('utf-8', 'replace').strip()
-        except Exception:
-            pass
-        try:
-            fh.close()
-        except Exception:
-            pass
-        return False, other
-
-    # 拿到了 —— 写自己的 PID（仅提示用）
-    try:
-        fh.seek(0)
-        fh.truncate()
-        fh.write(('%d' % os.getpid()).encode('utf-8'))
-        fh.flush()
-    except Exception:
-        pass
-
-    _SINGLE_LOCK_HANDLE = fh   # ★ 必须一直持有，否则锁会被释放
-    return True, ''
-
-
 def main():
-    # 端口默认从配置读（orch-config.json 的 panel.port），不写死
-    # ★ 2026-11-29 单实例锁（用户：「让面板只有一个竞争跑」）
-    #   autoPort 会让第二个进程自动换端口 → 都能活着。
-    #   文件锁由操作系统维护：进程一死锁自动释放，不用清理。
-    _si_ok, _si_msg = _acquire_single_instance()
-    if not _si_ok:
-        print()
-        print('  ⚠ 已经有一个面板在跑了（PID %s），这个进程退出。'
-              % (_si_msg or '?'));
-        print('    要用新的面板，先停掉旧的：python python/restart_panel.py')
-        print('    （那个脚本会杀掉所有 orch_panel 再起一个）')
-        print()
-        import sys as _sys_si
-        _sys_si.exit(1)
     _default_port = 8765
     try:
         import orch_config as _c
@@ -1856,6 +1763,7 @@ def main():
             _got = True
         except FileExistsError:
             _got = False
+
 
         if not _got:
             # 抢不到锁 —— 但要区分「真的有活在跑的」和「锁是死的」
