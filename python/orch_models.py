@@ -344,8 +344,12 @@ def list_models():
                 'keyRef': ref,
                 'hasKey': bool(refs_have.get(ref)),
             })
-    except Exception:
-        pass
+    except Exception as _e:
+        # ★ 2026-11-29 改（P2）：
+        #   原来 `pass` —— 面板「模型」页签会显示「没有内置 provider」，
+        #   但真实原因是「读 llm_chat 失败了」。两种错的解法完全不同。
+        out['builtin_error'] = ('读内置 provider 失败：%s'
+                                % str(_e)[:120])
     # 自定义
     d = _read_store()
     refs_have = _read_cred_refs()

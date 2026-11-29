@@ -276,8 +276,14 @@ def _dir_fingerprint(workdir):
                     h.update(('%s|%d|%d\n' % (
                         os.path.relpath(fp, workdir), st.st_size,
                         int(st.st_mtime))).encode('utf-8', 'replace'))
-                except Exception:
-                    pass
+                except Exception as _e:
+                    # ★ 2026-11-29 改（P2：状态不一致）：
+                    #   原来 `pass` —— 这个文件不进指纹 = 它变了也发现不了
+                    #   → 可能误判「目录没变化」。
+                    #   现在：把「读不到」也算进指纹（用文件名 + 占位符），
+                    #   这样至少「从能读到读不到」这种变化会被发现。
+                    h.update(('%s|STAT_FAIL\n' % os.path.relpath(
+                        fp, workdir)).encode('utf-8', 'replace'))
     except Exception:
         return ''
     return h.hexdigest()[:16]
@@ -761,8 +767,12 @@ def audit_init(workdir, model=''):
         _AUDIT_PATH = os.path.abspath(forced)
         try:
             os.makedirs(os.path.dirname(_AUDIT_PATH) or '.', exist_ok=True)
-        except Exception:
-            pass
+        except Exception as _e:
+            # ★ 2026-11-29 改（P2）：
+            #   原来 `pass` —— 目录建不出来，后面写审计会失败，
+            #   但错误发生在**别的地方**，排查时会看错地方。
+            print('  ⚠ 审计目录建不出来（%s）：%s'
+                  % (os.path.dirname(_AUDIT_PATH) or '.', str(_e)[:80]))
     else:
         d = _audit_dir_for(workdir)
         wdname = os.path.basename(os.path.abspath(workdir)) or 'root'
@@ -1018,6 +1028,7 @@ def _tool_grep(args, workdir):
 
     hits = []
     scanned = 0
+    unreadable = []          # ★ 读不到的文件（2026-11-29 加）
     MAX_HITS = 80
     SKIP_DIRS = {'node_modules', '.git', '__pycache__', '.orch-audit'}
 
@@ -1034,8 +1045,13 @@ def _tool_grep(args, workdir):
                                        line.rstrip()[:200]))
                         if len(hits) >= MAX_HITS:
                             return True
-        except Exception:
-            pass
+        except Exception as _e:
+            # ★ 2026-11-29 改（SOL 的判据 P1）：
+            #   原来这里是 `pass` —— 读文件失败 = 静默跳过 = 模型以为
+            #   「这个文件里没有」，而真实情况是「文件根本没读到」。
+            #   这是「错误结果被当成成功结果」的典型。
+            #   现在：记下文件名，在返回结果里明说。
+            unreadable.append('%s（%s）' % (shown_name, str(_e)[:60]))
         return False
 
     hit_limit = False
@@ -1059,11 +1075,22 @@ def _tool_grep(args, workdir):
                 break
 
     if not hits:
-        return ('没找到 %r（扫了 %d 行）—— '
-                '检查一下大小写，或者用更短的片段' % (pat, scanned)), False
+        _msg = ('没找到 %r（扫了 %d 行）—— '
+                '检查一下大小写，或者用更短的片段' % (pat, scanned))
+        # ★ 2026-11-29 加：读不到的文件必须说出来，否则模型以为「文件里没有」
+        if unreadable:
+            _msg += (chr(10) + chr(10) + '[注意] 有 %d 个文件读不到，结果可能不全：'
+                     + chr(10) + '  ' + (chr(10) + '  ').join(unreadable[:10]))
+        return _msg, False
 
     out = ['找到 %d 处（扫了 %d 行）' % (len(hits), scanned), '']
     out.extend(hits)
+    # ★ 2026-11-29 加：读不到的文件要说出来（结果可能不全）
+    if unreadable:
+        out.append('')
+        out.append('[注意] 有 %d 个文件读不到，结果可能不全：' % len(unreadable))
+        for _u in unreadable[:10]:
+            out.append('  ' + _u)
     if hit_limit:
         out.append('')
         out.append('…（命中太多，只列了前 %d 条 —— 用更精确的 pattern）'
@@ -1567,8 +1594,11 @@ def _custom_base_for(provider, model):
         args = _om.get_call_args(provider, model)
         if args and args.get('base'):
             return args['base']
-    except Exception:
-        pass
+    except Exception as _e:
+        # ★ 2026-11-29 改（P3）：
+        #   原来 `pass` —— 注册表查不了时返回 None，
+        #   上层会兜底成默认 baseURL，然后调不通，用户不知道真因。
+        print('  ⚠ 查注册表失败（按默认 baseURL 兜底）：%s' % str(_e)[:100])
     return None
 
 

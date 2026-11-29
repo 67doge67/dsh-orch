@@ -266,13 +266,27 @@ def check_http():
 
     try:
         if not wait_up(port, 25):
-            err = b''
+            # ★ 2026-11-29 修：原来只读 stderr —— 但面板的提示（如
+            #   「另一个面板正在启动（锁被占用）」）走的是 **stdout**，
+            #   → detail 永远是空的，看不到真因。
+            #   现在两个都读，并且带上 exit code。
+            _out = _err = b''
             try:
-                err = proc.stderr.read() or b''
+                _out = proc.stdout.read() or b''
             except Exception:
                 pass
+            try:
+                _err = proc.stderr.read() or b''
+            except Exception:
+                pass
+            _both = ((_out or b'') + (_err or b'')).decode('utf-8', 'replace')
+            _rc = ''
+            try:
+                _rc = ' exit=%s' % proc.wait(timeout=3)
+            except Exception:
+                _rc = ' （进程还在）'
             add('面板能起来', False,
-                (err or b'').decode('utf-8', 'replace')[:200])
+                (_both.strip()[:300] or '(无输出)') + _rc)
             return home
         add('面板能起来', True, '127.0.0.1:%d' % port)
 
