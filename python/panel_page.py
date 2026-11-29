@@ -1602,7 +1602,7 @@ async function ctxContinue() {
   const verify = prompt(
     "验收命令（必填 —— 旧任务的 verified_pass 不会继承）\n\n" +
     "例：python D:/checks/verify.py <workdir>\n" +
-    '或：["python","D:/checks/verify.py","<workdir>"]');
+    '或：["python","<workdir外的检查脚本>","<workdir>"]');
   if (!verify) { alert("必须填验收命令 —— 新任务要重新验收。"); return; }
   const wd = prompt("工作目录（留空 = 沿用上次的）", "");
   try {
