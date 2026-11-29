@@ -207,7 +207,7 @@ PAGE = r'''<!DOCTYPE html>
       <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
         <b style="font-size:13px" id="ctx-title">—</b>
         <span style="flex:1"></span>
-        <button class="btn" onclick="ctxContinue()"
+        <button class="btn" onclick="ctxContinue(this)"
                 style="background:#1e3a2e;border-color:#2f6b4f">
           在这基础上继续做（派 agent）</button>
         <button class="btn" onclick="ctxAskMain()"
@@ -237,7 +237,7 @@ PAGE = r'''<!DOCTYPE html>
                  style="flex:1;background:#0f1017;border:1px solid var(--line);
                         border-radius:8px;padding:10px;color:inherit;font-size:12px"
                  onkeydown="if(event.key==='Enter')ctxChatSend()">
-          <button class="btn" onclick="ctxChatSend()">发送</button>
+          <button class="btn" onclick="ctxChatSend(this)">发送</button>
         </div>
         <div id="ctx-chat-hint" style="font-size:11px;color:var(--dim);margin-top:6px"></div>
       </div>
@@ -440,6 +440,50 @@ PAGE = r'''<!DOCTYPE html>
   <div class="foot">数据来自 ~/.dsh/orch-status.json / orch-models.json / orch-slots.json / llm-usage.log</div>
 </div>
 <script>
+
+// ★ 2026-11-29 加（用户：「闲的没事可能会把一个按钮连着点好几次」）
+//
+// 通用防连点：点下去立刻 disable，1.5 秒后恢复。
+//
+// ★ 为什么用「时间窗」而不是「等请求返回」：
+//   · 请求返回太快（缓存）时时间窗仍能防住
+//   · 请求卡住时也不至于永远 disable
+//   · 1.5 秒足够挡住「手抖连点」
+//
+// ★ 只给「连点会出事」的按钮用：
+//   派活（ctxContinue）/ 删除（ctxDel）/ 加模型 / 探测 / 测试
+//   刷新、看、关闭、复制这些**不加** —— 它们连点无害，加了反而烦
+function guard(btn, ms) {
+  if (!btn || btn.disabled) return false;
+  ms = ms || 1500;
+  var old = btn.innerHTML;
+  btn.disabled = true;
+  btn.style.opacity = '0.5';
+  btn.style.cursor = 'wait';
+  setTimeout(function() {
+    btn.disabled = false;
+    btn.style.opacity = '';
+    btn.style.cursor = '';
+    // 如果原来有文字变化（比如「派活中…」），恢复它
+    if (btn.dataset.guardText) {
+      btn.innerHTML = btn.dataset.guardText;
+      delete btn.dataset.guardText;
+    } else if (old) {
+      btn.innerHTML = old;
+    }
+  }, ms);
+  return true;
+}
+
+// 便捷：把「派活中…」这类临时文案设进去
+function guardWithText(btn, text, ms) {
+  if (!guard(btn, ms)) return false;
+  if (text) {
+    btn.dataset.guardText = btn.innerHTML;
+    btn.innerHTML = text;
+  }
+  return true;
+}
 // ★ 2026-11-29：页内输入框，**替代 window.prompt()**
 //
 //   为什么（SOL 的判断，我实测吻合）：
@@ -1680,7 +1724,7 @@ function ctxRenderList() {
       '<button class="btn" style="padding:2px 8px;font-size:11px"',
       ' onclick="ctxOpen(\'' + jid + '\')">看</button> ',
       '<button class="btn" style="padding:2px 8px;font-size:11px;color:#f87171"',
-      ' onclick="ctxDel(\'' + jid + '\')">删除</button></td>',
+      ' onclick="ctxDel(\'' + jid + '\', this, this)">删除</button></td>',
       '</tr>'
     ];
     return rows.join('');
@@ -1829,7 +1873,10 @@ function _ctxChatRender() {
   box.scrollTop = box.scrollHeight;
 }
 
-async function ctxChatSend() {
+async function ctxChatSend(btn) {
+  // ★ 2026-11-29 防连点
+  if (!guard(btn, 1500)) return;
+
   const inp = document.getElementById("ctx-chat-in");
   const hint = document.getElementById("ctx-chat-hint");
   const msg = (inp.value || "").trim();
@@ -2022,7 +2069,11 @@ async function ctxAskMain() {
 }
 
 
-async function ctxContinue() {
+async function ctxContinue(btn) {
+  // ★ 2026-11-29 防连点（用户：「闲的没事可能会连着点好几次」）
+  //   ★ 这个按钮最危险：连点会**连续派两个任务**（起两个 agent 进程，烧两份钱）
+  if (!guardWithText(btn, "派活中…", 2000)) return;
+
   if (!_ctxCur) return;
   // ★ 弹三个输入：新目标 / 验收命令 / 工作目录
   //   SOL 的话：「验收结论绑定具体执行，不能继承旧 verified_pass。」
@@ -2054,7 +2105,10 @@ async function ctxContinue() {
   } catch (e) { alert("请求失败：" + e); }
 }
 
-async function ctxDel(jid) {
+async function ctxDel(jid, btn) {
+  // ★ 2026-11-29 防连点
+  if (!guard(btn, 1500)) return;
+
   if (!confirm("删除 " + jid + " 的对话历史？删了就找不回来了。")) return;
   try {
     const r = await fetch("/api/contexts/rm", {
