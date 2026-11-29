@@ -37,15 +37,15 @@ python orch_history.py --days 7           # 只看最近 7 天
 **★ 它不上传任何东西，只读本机文件。** 别人跑一遍，得到的是**他自己的**记录 ——
 所以这不是一份「作者说的数据」，而是一个「你可以自己验的统计」。
 
-（开发这台机器上的实际数据：[examples/real-history.md](examples/real-history.md)）
+（开发这台机器上的实际数据：[examples/real-history.md](../examples/real-history.md)）
 
 
-# 踩过的坑（[docs/lessons.md](docs/lessons.md)）
+# 踩过的坑（[docs/lessons.md](lessons.md)）
 
 **这个仓库最有价值的内容可能不是代码，是那份「我错在哪里」的记录。**
 
 里面有：验收脚本放 workdir 里会被改掉、`--dump-config` 看不到 `apply()` 的错误、
 ESM 里不能用 `require`（一天内咬了三次）、自检自指的四种花样……
 
-**[→ 打开 docs/lessons.md](docs/lessons.md)**
+**[→ 打开 docs/lessons.md](lessons.md)**
 

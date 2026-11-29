@@ -106,7 +106,7 @@ async 优先，过程记录在 sync 路径里保留。
 
 **❌ 不会「任务完成时自动提醒你」** ——
 DSH 没有「完成即唤醒会话」的 API。能做的只有「定时轮询检查」
-（见 [docs/scheduling-evidence.md](docs/scheduling-evidence.md) 里的实测）。
+（见 [docs/scheduling-evidence.md](scheduling-evidence.md) 里的实测）。
 
 **✅ 但你可以自己挂一个调度**：
 ```
@@ -150,7 +150,7 @@ schedule_create  target=this_session  每 2 分钟
 # 调度投递（异步功能的技术依据）
 
 **如果你想知道「异步 / 完成通知」这条路在 DSH 上到底通不通，
-答案在 [docs/scheduling-evidence.md](docs/scheduling-evidence.md)（实测记录，含原始数据）。**
+答案在 [docs/scheduling-evidence.md](scheduling-evidence.md)（实测记录，含原始数据）。**
 
 **三条结论（2026-11-29 实测）：**
 

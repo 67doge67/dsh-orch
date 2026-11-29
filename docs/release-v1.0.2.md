@@ -231,4 +231,4 @@ python orch_deliver.py --inherit-from <旧job_id> \
 
 ---
 
-**完整变更记录见 [docs/CHANGELOG.md](docs/CHANGELOG.md)**
+**完整变更记录见 [docs/CHANGELOG.md](CHANGELOG.md)**
