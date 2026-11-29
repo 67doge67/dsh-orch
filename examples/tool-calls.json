@@ -68,7 +68,7 @@
     "returns": "结构化的 CheckReport（含 coverage / branch / discrimination 结果）。"
   },
   "orch_agent": {
-    "purpose": "给模型 5 个工具（read_file/write_file/list_dir/run_cmd/see_image），让它在工作目录里多轮干活。不管对不对。",
+    "purpose": "给模型 7 个工具（read_file/grep/read_result/write_file/list_dir/run_cmd/see_image），让它在工作目录里多轮干活。不管对不对。",
     "side_effect": [
       "exec",
       "network"

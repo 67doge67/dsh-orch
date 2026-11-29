@@ -3,7 +3,7 @@
 
 和 orch_dispatch 的区别：
   orch_dispatch  一问一答，模型只能回一段文字
-  orch_agent     给模型 5 个工具（read_file / write_file / list_dir / run_cmd / see_image），
+  orch_agent     给模型 7 个工具（read_file / grep / read_result / write_file / list_dir / run_cmd / see_image），
                  让它在工作目录里自己读、自己写、自己跑命令，多轮迭代到时间用完
 
 用法：
@@ -76,6 +76,17 @@ TOOLS = [
         'parameters': {'type': 'object', 'properties': {
             'path': {'type': 'string'}, 'content': {'type': 'string'}},
             'required': ['path', 'content']}}},
+    {'type': 'function', 'function': {
+        'name': 'grep',
+        'description': ('在文件或目录里找匹配的行（带行号）。'
+                        '比 read_file 读整个文件省很多 —— 先定位再精确读。'),
+        'parameters': {'type': 'object', 'properties': {
+            'pattern': {'type': 'string',
+                        'description': '要找的文本（普通字符串，不是正则）'},
+            'path': {'type': 'string',
+                     'description': '文件或目录（相对工作目录）'},
+            'ignore_case': {'type': 'boolean', 'description': '忽略大小写'}},
+            'required': ['pattern']}}},
     {'type': 'function', 'function': {
         'name': 'read_result',
         'description': ('取回之前被移出上下文的工具结果的一段。'
@@ -827,7 +838,7 @@ def audit_status():
 def exec_tool(name, args, workdir, allowed_cmds):
     """执行一个工具调用，返回 (结果字符串, 是否出错)
 
-    2026-11-28 拆过：5 个工具分支（read_file / write_file / list_dir /
+    2026-11-28 拆过：工具分支（read_file / grep / read_result / write_file / list_dir /
     see_image / run_cmd）各自搬成 _tool_xxx 函数。原来这个函数 168 行，
     现在只做 dispatch —— 改某个工具时不用在 168 行里找。
     """
