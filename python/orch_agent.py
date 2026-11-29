@@ -77,6 +77,15 @@ TOOLS = [
             'path': {'type': 'string'}, 'content': {'type': 'string'}},
             'required': ['path', 'content']}}},
     {'type': 'function', 'function': {
+        'name': 'read_result',
+        'description': ('取回之前被移出上下文的工具结果的一段。'
+                        '上下文里看到「result_id: rN」时用它。'),
+        'parameters': {'type': 'object', 'properties': {
+            'result_id': {'type': 'string', 'description': '形如 r12'},
+            'start_line': {'type': 'integer', 'description': '从第几行开始（1 起）'},
+            'line_count': {'type': 'integer', 'description': '读多少行，默认 200'}},
+            'required': ['result_id']}}},
+    {'type': 'function', 'function': {
         'name': 'list_dir',
         'description': '列目录。',
         'parameters': {'type': 'object', 'properties': {'path': {'type': 'string'}}}}},
@@ -117,6 +126,120 @@ def _未返回说明(total, off, shown_end):
         parts.append('第 %d-%d 行' % (shown_end + 1, total))
     return '、'.join(parts) if parts else '（无）'
 MAX_CMD_OUT = 6000     # run_cmd 输出最多返回多少字符
+
+# ★ 2026-11-29（第 2 步：大结果存档 + 引用占位）
+#   SOL：「把原文移出活跃上下文，不等于判定它永远没用；
+#         必须能明确知道省略了什么，并能按版本取回。」
+#
+#   超过 RESULT_BUDGET 的工具结果存进运行内快照目录，
+#   上下文里只留一个引用块；模型要看细节就调 read_result。
+#
+#   ★ 放临时目录（不是 workdir）：那里有被测模型在写，它能删能改。
+#   ★ 「运行内」就够了：read_result 只在本进程有用 —— 历史证据本来就该这么短命。
+RESULT_BUDGET = 6000
+_RESULT_DIR = None
+_RESULT_SEQ = [0]
+
+
+def _result_dir():
+    """存档目录（进程级，懒建）。"""
+    global _RESULT_DIR
+    if _RESULT_DIR is None:
+        import tempfile as _tf
+        _RESULT_DIR = _tf.mkdtemp(prefix='orch-results-')
+    return _RESULT_DIR
+
+
+def _archive_result(name, args, result):
+    """把大结果存成快照。成功返回引用块，失败返回 None。
+
+    ★ SOL 硬要求：「存档失败时不替换原文，并通过可见告警通知。」
+      → 调用方检查返回值，None 就保留原文。
+    """
+    try:
+        import hashlib
+        _RESULT_SEQ[0] += 1
+        rid = 'r%d' % _RESULT_SEQ[0]
+        d = _result_dir()
+        p = os.path.join(d, rid + '.txt')
+        with io.open(p, 'w', encoding='utf-8', newline='') as f:
+            f.write(result)
+        h = hashlib.sha256(result.encode('utf-8', 'replace')).hexdigest()[:16]
+        n_lines = result.count(chr(10)) + 1
+        src = (name + ' ' + str(args.get('path') or args.get('cmd') or ''))[:120]
+        head = [
+            '[历史工具结果已移出活跃上下文]',
+            'result_id: ' + rid,
+            '来源: ' + src,
+            '快照: ' + h,
+            '原始长度: %d 字符 / %d 行' % (len(result), n_lines),
+            '取回: read_result(result_id="' + rid + '", start_line=1, line_count=200)',
+        ]
+        return chr(10).join(head)
+    except Exception as e:
+        sys.stderr.write('[orch_agent] 提示：大结果存档失败（%s）'
+                         '—— 保留原文不压缩' % str(e)[:120] + chr(10))
+        return None
+
+
+def _tool_read_result(args, workdir):
+    """从快照里取回一段。
+
+    ★ SOL 硬警告：「取回的是**当时那次结果**，不是重新执行命令，
+      也不默认读取当前已修改的文件。」→ 这里只读存档，绝不重跑工具。
+
+    ★ 取回失败时明确返回失败，不返回空串冒充空文件。
+    """
+    rid = str(args.get('result_id') or '').strip()
+    if not rid or not rid.startswith('r'):
+        return 'read_result 需要 result_id（形如 r12）', True
+    p = os.path.join(_result_dir(), rid + '.txt')
+    if not os.path.exists(p):
+        return ('没有这个快照: %s（可能已经过期 —— 存档只在本次运行内有效）'
+                % rid), True
+    try:
+        all_lines = io.open(p, encoding='utf-8',
+                            errors='replace').read().split(chr(10))
+    except Exception as e:
+        return '读快照失败: %s' % str(e)[:120], True
+
+    total = len(all_lines)
+    try:
+        start = int(args.get('start_line') or 1)
+    except (TypeError, ValueError):
+        return 'start_line 必须是整数', True
+    # ★ 和 read_file 的 limit 是同一个坑：0 **不是**「用默认」，是无效输入。
+    #   我第一版写 args.get('line_count') or 200 —— 0 被当成「没给」，
+    #   于是静默用了 200 行，模型会以为自己指定了 0 却读到 200 行。
+    _raw_cnt = args.get('line_count')
+    if _raw_cnt is None or _raw_cnt == '':
+        cnt = 200
+    else:
+        try:
+            cnt = int(_raw_cnt)
+        except (TypeError, ValueError):
+            return 'line_count 必须是整数', True
+        if cnt <= 0:
+            return 'line_count 必须 > 0', True
+
+    off = max(0, start - 1)
+    off = min(off, max(0, total - 1))
+    seg = all_lines[off:off + cnt]
+    shown_end = off + len(seg)
+
+    if off == 0 and shown_end >= total:
+        head = '[%s 共 %d 行 —— 以下是**全文**]' % (rid, total) + chr(10)
+    else:
+        miss = []
+        if off > 0:
+            miss.append('第 1-%d 行' % off)
+        if shown_end < total:
+            miss.append('第 %d-%d 行' % (shown_end + 1, total))
+        head = ('[%s 共 %d 行 · 本次返回第 %d-%d 行 · **未返回**：%s]'
+                % (rid, total, off + 1, shown_end,
+                   '、'.join(miss) if miss else '（无）')) + chr(10)
+    return head + chr(10).join(seg), False
+
 
 
 
@@ -709,10 +832,31 @@ def exec_tool(name, args, workdir, allowed_cmds):
     现在只做 dispatch —— 改某个工具时不用在 168 行里找。
     """
     try:
+        # ★ 2026-11-29（第 2 步）：统一过一道「大结果存档」
+        #   小结果原样返回；存档失败时保留原文（SOL 要求）。
+        _r = _exec_tool_inner(name, args, workdir, allowed_cmds)
+        _text, _is_err = _r
+        if (not _is_err and isinstance(_text, str)
+                and len(_text) > RESULT_BUDGET):
+            _ph = _archive_result(name, args, _text)
+            if _ph:
+                return _ph, False
+        return _r
+    except subprocess.TimeoutExpired:
+        return '命令超时（300 秒）', True
+    except Exception as e:
+        return '%s: %s' % (type(e).__name__, e), True
+
+
+def _exec_tool_inner(name, args, workdir, allowed_cmds):
+    """真正的 dispatch（exec_tool 的主体）。"""
+    try:
         if name == 'read_file':
             return _tool_read_file(args, workdir)
         if name == 'grep':
             return _tool_grep(args, workdir)
+        if name == 'read_result':
+            return _tool_read_result(args, workdir)
         if name == 'write_file':
             return _tool_write_file(args, workdir)
         if name == 'list_dir':
