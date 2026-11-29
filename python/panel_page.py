@@ -149,14 +149,37 @@ PAGE = r'''<!DOCTYPE html>
   var HINT = document.getElementById('orch-sess-hint')
   if (!SEL) return
 
+  // ★ 2026-11-29 加（SOL 建议的折中方案）：
+  //   记住上次选的会话 —— 减少重复操作。
+  //
+  //   ★ 但它**不是**「跟随当前对话」：
+  //     FAB 拿不到 DSH 的当前会话 id（客户端插件没这个权限，
+  //     dsh-memento 的 client.js 也一样拿不到）。
+  //     所以这是**手动筛选**，不是自动跟随。
+  //     提示文案必须让用户看清这一点。
+  var LAST_KEY = 'dsh.orch.session.v1'
+
   function curFromUrl() {
     try {
       var q = new URLSearchParams(location.search)
-      return q.get('session') || ''
+      var v = q.get('session')
+      if (v) return v
+    } catch (e) { /* ignore */ }
+    // URL 里没有 → 用上次记的
+    try {
+      return window.localStorage.getItem(LAST_KEY) || ''
     } catch (e) { return '' }
   }
 
+  function remember(sess) {
+    try {
+      if (sess) window.localStorage.setItem(LAST_KEY, sess)
+      else window.localStorage.removeItem(LAST_KEY)
+    } catch (e) { /* localStorage 不可用就算了 */ }
+  }
+
   function apply(sess) {
+    remember(sess)
     try {
       var u = new URL(location.href)
       if (sess) u.searchParams.set('session', sess)
@@ -190,9 +213,12 @@ PAGE = r'''<!DOCTYPE html>
         SEL.appendChild(o)
       })
       if (HINT) {
+        // ★ 文案必须诚实：这是手动筛选，不是跟随对话
         HINT.textContent = cur
-          ? '（只看这个会话）'
+          ? '（手动筛选，不随对话切换）'
           : '（全部 ' + list.length + ' 个会话混在一起）'
+        HINT.title = 'FAB 拿不到 DSH 的当前会话 id，' +
+                     '所以只能手动选。选过之后会记住。'
       }
     })
     .catch(function () {
