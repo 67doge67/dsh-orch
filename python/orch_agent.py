@@ -951,6 +951,115 @@ def save_state(path, model, workdir, messages, rounds, t0_iso, nudges, tin, tout
         return False
 
 
+def _contexts_root():
+    """上下文归档的根目录：~/.dsh/orch-contexts
+
+    ★ 为什么不放 workdir：workdir 里有被测模型在写，它能删能改。
+      归档必须放在**模型碰不到**的地方，否则「事后能看」就是假的。
+    """
+    try:
+        import orch_config as _c
+        home = _c.DSH_HOME
+    except Exception:
+        home = os.path.join(os.path.expanduser('~'), '.dsh')
+    return os.path.join(home, 'orch-contexts')
+
+
+def archive_context(job_id, model, provider, workdir, messages,
+                    stop_reason, rounds, seconds, tin, tout,
+                    conclusion=None, mode='sync'):
+    """把一个任务的完整对话历史归档到 ~/.dsh/orch-contexts/<job_id>/。
+
+    ★ 2026-11-29 新增（用户的 C 方案的基础）：
+      用户要「每个模型的历史上下文单独存起来，能自由选择删除和保留」，
+      还要「带历史起新任务」（C 方案）—— 那就必须先可靠地存下来。
+
+    ★ 为什么不在 workdir 里（这是现在 .orch_agent_state.json 的问题）：
+      workdir 里有被测模型在写，它能删能改。
+      归档必须放**模型碰不到**的地方。
+
+    ★ 为什么按 job_id 分目录（这是现在每次覆盖的问题）：
+      现在所有任务共用 <workdir>/.orch_agent_state.json → 只留最后一次。
+      按 job_id 分目录 → 不同任务互不覆盖。
+
+    返回：归档目录路径；失败返回 None（但**不静默** —— 会打 stderr）。
+    """
+    if not messages:
+        return None
+
+    # 没有 job_id 时用「时间戳-模型名」兜底（直接跑 orch_agent.py 的情况）
+    if not job_id:
+        import time as _t
+        _safe_model = (model or 'unknown').replace('/', '_').replace(':', '-')
+        job_id = _t.strftime('%Y%m%d-%H%M%S-') + _safe_model[:32]
+
+    root = _contexts_root()
+    d = os.path.join(root, job_id)
+    try:
+        os.makedirs(d, exist_ok=True)
+    except Exception as e:
+        sys.stderr.write('[orch_agent] 归档失败：建不了目录 %s（%s）\n'
+                         % (d, str(e)[:100]))
+        return None
+
+    # ---- messages.json（完整对话）----
+    msgs_path = os.path.join(d, 'messages.json')
+    try:
+        import tempfile as _tf
+        fd, tmp = _tf.mkstemp(prefix='messages.', suffix='.tmp', dir=d)
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                json.dump({'schema_version': 1, 'messages': messages},
+                          f, ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, msgs_path)
+        finally:
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except OSError:
+                pass
+    except Exception as e:
+        sys.stderr.write('[orch_agent] 归档失败：写不了 messages.json（%s）\n'
+                         % str(e)[:100])
+        return None
+
+    # ---- meta.json（轻量索引，列表页只读这个）----
+    try:
+        _task = ''
+        for m in messages:
+            if m.get('role') == 'user':
+                _task = (m.get('content') or '')[:200]
+                break
+        meta = {
+            'schema_version': 1,
+            'job_id': job_id,
+            'model': model,
+            'provider': provider,
+            'task_preview': _task,
+            'workdir': workdir,
+            'stop_reason': stop_reason,
+            'rounds': rounds,
+            'seconds': seconds,
+            'tokens': {'in': tin, 'out': tout},
+            'conclusion': conclusion,
+            'mode': mode,
+            'messages_count': len(messages),
+            'messages_bytes': os.path.getsize(msgs_path),
+            'archived_at': time.strftime('%Y-%m-%dT%H:%M:%S'),
+        }
+        io.open(os.path.join(d, 'meta.json'), 'w',
+                encoding='utf-8', newline='\n').write(
+            json.dumps(meta, ensure_ascii=False, indent=2))
+    except Exception as e:
+        # meta 写不了不算致命（messages 已经存好了，能用 show 看）
+        sys.stderr.write('[orch_agent] 提示：归档的 meta.json 写失败（%s）\n'
+                         % str(e)[:100])
+
+    return d
+
+
 def _iso_to_ts(iso):
     """ISO 时间串 → 时间戳；解析不了就返回 None"""
     if not iso:
@@ -1392,6 +1501,18 @@ def main():
             'audit_status': audit_status(),
         }, ensure_ascii=False, indent=2))
         print('  记录写到 %s' % a.out)
+
+    # ★ 2026-11-29：归档完整对话历史（用户要的 C 方案的基础）
+    #   放在这里是因为：messages / model / round / stop_reason / status_id
+    #   全都在作用域里，而且任务已经跑完了（不会再变）。
+    _arch_dir = archive_context(
+        job_id=getattr(a, 'status_id', None),
+        model=model, provider=provider, workdir=workdir,
+        messages=messages, stop_reason=stop_reason, rounds=rounds,
+        seconds=round(dt, 1), tin=tin, tout=tout,
+        mode=getattr(a, 'context_mode', 'continue'))
+    if _arch_dir:
+        print('  上下文归档: %s' % _arch_dir)
 
     # ★ 2026-11-28：任务结束后清掉取消标记（避免文件堆积，
     #   也让「下一个同名任务」不会被上一个的标记误伤）。
