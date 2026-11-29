@@ -193,6 +193,70 @@ def load_usage(day=None, model=None, limit_days=7):
 TOKEN_FILE = os.path.join(os.path.expanduser('~'), '.dsh', 'orch-panel-token')
 
 
+# ---------------------------------------------------------------------------
+# 源码版本新鲜度检查（2026-11-29 加，Astra 说这是最紧迫的）
+#
+# ★ 问题：改了 .py 忘了重启 panel → 跑的永远是旧的。
+#   今天踩了 4 次：
+#     · 改完 page.py 没重启进程
+#     · 两个 orch_panel 进程，新的没占端口
+#     · .pyc 比源码新
+#     · 改了 HTML 但没重启
+#
+# ★ Astra 的诊断：
+#   「restart_panel.py 存在但经常忘记调用，说明它只是一个工具，不是流程约束。」
+#   「更有效的做法是让面板请求入口检查代码版本。」
+#
+# ★ 实现：用 (mtime, size) 算指纹 —— **不读文件内容**，成本接近 0。
+#   mtime 变了就说明源码改过，这已经足够判断「该重启了」。
+# ---------------------------------------------------------------------------
+
+def _source_fingerprint():
+    """算所有 .py 的指纹（mtime + size）。不读文件内容。"""
+    import hashlib
+    h = hashlib.sha256()
+    py_dir = os.path.dirname(os.path.abspath(__file__))
+    try:
+        names = sorted(os.listdir(py_dir))
+    except OSError:
+        return ''
+    for name in names:
+        if not name.endswith('.py'):
+            continue
+        p = os.path.join(py_dir, name)
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        h.update(name.encode('utf-8', 'replace'))
+        h.update(b'|%d|%d\n' % (int(st.st_mtime), st.st_size))
+    return h.hexdigest()[:16]
+
+
+# 进程启动时算一次
+_BOOT_FP = _source_fingerprint()
+
+# 缓存：2 秒内不重复 stat（避免每个请求都算）
+_FP_CACHE = {'at': 0.0, 'fp': _BOOT_FP}
+
+
+def _current_fp():
+    """当前源码指纹（缓存 2 秒）。"""
+    import time as _t
+    now = _t.time()
+    if now - _FP_CACHE['at'] < 2.0:
+        return _FP_CACHE['fp']
+    _FP_CACHE['fp'] = _source_fingerprint()
+    _FP_CACHE['at'] = now
+    return _FP_CACHE['fp']
+
+
+def _is_stale():
+    """源码改过但没重启？返回 (stale, boot_fp, current_fp)。"""
+    cur = _current_fp()
+    return (_BOOT_FP != cur, _BOOT_FP, cur)
+
+
 def _load_or_make_token():
     """读已有 token；没有就生成一个。每次启动都用同一个（不用每次刷新页面）。"""
     import secrets
@@ -470,6 +534,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         # 来源校验：外来页面不能改配置（2026-11-27 加）
+        # ★ 2026-11-29：POST 是「做事」，更要检查新鲜度
+        if not self.path.startswith('/ping'):
+            _st, _bf, _cf = _is_stale()
+            if _st:
+                self._json({
+                    'ok': False,
+                    'stale': True,
+                    'error': '源码已改动，但面板还是旧进程。请重启：'
+                             'python python/restart_panel.py',
+                    'boot_fp': _bf,
+                    'current_fp': _cf,
+                }, 503)
+                return
+        stale_post_done = True
         if not self._origin_ok():
             self._json({'ok': False,
                         'msg': '拒绝：这个请求不是从本机页面发起的（Origin=%s）'
@@ -1239,6 +1317,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         # ★ 2026-11-29：任务卡页面（用户要求：「把它变成一个链接」）
+        # ★ 2026-11-29：源码改过但没重启 → 拒绝（Astra 说这是最紧迫的）
+        #   跳过 /ping 和 /panel-version（否则你连「它是不是旧了」都查不到）
+        if not self.path.startswith(('/ping', '/panel-version')):
+            _st, _bf, _cf = _is_stale()
+            if _st:
+                self._json({
+                    'ok': False,
+                    'stale': True,
+                    'error': '源码已改动，但面板还是旧进程。请重启：'
+                             'python python/restart_panel.py',
+                    'boot_fp': _bf,
+                    'current_fp': _cf,
+                }, 503)
+                return
+        stale_check_done = True
         if self.path.startswith('/request/'):
             self._serve_request()
             return
