@@ -124,10 +124,17 @@ def run_a0(tid, model='deepseek:deepseek-chat', dry=False):
     # 调 LLM（一次，无工具）
     print('  调 %s（一次，无工具）...' % model)
     t0 = time.time()
+    # ★ 2026-11-29 修：max_tokens 原来是写死的 4000 ——
+    #   但 T5 的原文 15,751 字节 ≈ 5,250 token，**输出完整文件也需要这么多**，
+    #   于是输出被截在 ###END 之前 → 解析出 0 个文件 → 误判「A0 失败」。
+    #   实测：同一任务用 8000 就成功了。这是**我的 bug**，不是模型的。
+    #   改成：按 prompt 大小的 2 倍算（输出最多是原文的 2 倍），最少 4000，最多 16000。
+    _mt = max(4000, min(16000, len(prompt) * 2 // 3))
+    print('    max_tokens=%d（按 prompt %d 字符算）' % (_mt, len(prompt)))
     r = subprocess.run(
         [PY, LLM, '--provider', model.split(':')[0],
          '--model', model.split(':')[1] if ':' in model else model,
-         '--ask', prompt, '--max-tokens', '4000'],
+         '--ask', prompt, '--max-tokens', str(_mt)],
         capture_output=True, timeout=300,
         env={**{k: v for k, v in os.environ.items()
                 if k not in ('HTTP_PROXY', 'HTTPS_PROXY',
@@ -189,7 +196,7 @@ def run_a0(tid, model='deepseek:deepseek-chat', dry=False):
 def main():
     dry = '--dry' in sys.argv
     if '--all' in sys.argv:
-        tids = ['T1', 'T2', 'T3', 'T4']
+        tids = ['T1', 'T2', 'T3', 'T4', 'T5']
     elif '--task' in sys.argv:
         i = sys.argv.index('--task')
         tids = [sys.argv[i + 1]]

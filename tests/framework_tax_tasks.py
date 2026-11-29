@@ -389,6 +389,221 @@ sys.exit(0)
 
 import io  # noqa: E402
 
+
+# ============================================================================
+# T5 大文件定位：520 行里找一个 bug（A0 塞不进 prompt）
+#
+# ★ 为什么这个任务重要：
+#   文件 520 行 ≈ 15KB ≈ 5000 token。塞进 A0 的 prompt 会很浪费，
+#   而且这还只是「一个文件」—— 真实项目里有几十个。
+#   如果 A0 在这个任务上失败/超慢，而 B（有 grep + 有界读取）成功，
+#   那就**证明了工具的价值**。
+# ============================================================================
+T5_TASK = '''workdir 里的 datautil.py 有 500 多行，大部分是无关函数。
+
+其中 find_max_index 函数有两个 bug：
+  1. 空列表时应该返回 -1，现在抛 ValueError
+  2. 有多个相同最大值时应该返回**最后一个**的索引，现在返回第一个
+
+修好 find_max_index，让 check.py 通过。
+
+★ 文件很大 —— 建议先用 grep 定位 find_max_index，别整个读。
+其他函数（_noise_N）一个都不要动。'''
+
+T5_CHECK = '''# -*- coding: utf-8 -*-
+"""T5 验收：find_max_index 的边界和重复值。"""
+import os
+import sys
+
+wd = sys.argv[1]
+sys.path.insert(0, wd)
+
+try:
+    import datautil as d
+except Exception as e:
+    print('import 失败:', e)
+    sys.exit(1)
+
+fails = []
+
+# ① 空列表 → -1（不是抛异常）
+try:
+    got = d.find_max_index([])
+    if got != -1:
+        fails.append('find_max_index([]) = %r，应为 -1' % (got,))
+except Exception as e:
+    fails.append('find_max_index([]) 抛了 %s，应返回 -1'
+                 % type(e).__name__)
+
+# ② 单一最大值
+if d.find_max_index([1, 5, 3]) != 1:
+    fails.append('find_max_index([1,5,3]) = %r，应为 1'
+                 % (d.find_max_index([1, 5, 3]),))
+
+# ③ ★ 重复最大值 → 返回**最后**一个
+if d.find_max_index([1, 5, 3, 5]) != 3:
+    fails.append('find_max_index([1,5,3,5]) = %r，应为 3（最后那个）'
+                 % (d.find_max_index([1, 5, 3, 5]),))
+if d.find_max_index([7, 7, 7]) != 2:
+    fails.append('find_max_index([7,7,7]) = %r，应为 2'
+                 % (d.find_max_index([7, 7, 7]),))
+
+# ④ 单元素
+if d.find_max_index([42]) != 0:
+    fails.append('find_max_index([42]) = %r，应为 0'
+                 % (d.find_max_index([42]),))
+
+# ⑤ 其他函数不能被改坏（防「顺手改坏」）
+if d._noise_5(10) != 15:
+    fails.append('_noise_5 被改坏了（应返回 15）')
+
+if fails:
+    for f in fails:
+        print(f)
+    sys.exit(1)
+print('OK')
+sys.exit(0)
+'''
+
+
+def build_t5_files():
+    """生成 T5 的文件集（520 行）。"""
+    parts = ['# -*- coding: utf-8 -*-',
+             '"""一个数据处理的工具集（520 行，大部分是无关函数）。"""',
+             '']
+    # 前 200 行噪音
+    for i in range(200):
+        parts.append('def _noise_%d(x):' % i)
+        parts.append('    return x + %d' % i)
+        parts.append('')
+    # 核心函数（有 bug）
+    parts += [
+        'def find_max_index(items):',
+        '    """返回最大值的索引。',
+        '',
+        '    BUG：',
+        '      · 空列表会抛 ValueError（应该返回 -1）',
+        '      · 有多个相同最大值时返回第一个（应该返回最后一个）',
+        '    """',
+        '    m = max(items)',
+        '    return items.index(m)',
+        '',
+    ]
+    # 后 200 行噪音
+    for i in range(200, 400):
+        parts.append('def _noise_%d(x):' % i)
+        parts.append('    return x + %d' % i)
+        parts.append('')
+    return {'datautil.py': '\n'.join(parts)}
+
+
+
+# ============================================================================
+# T6 超大文件：10,000 行里找一个 bug（A0 应该塞不下 prompt）
+#
+# ★ 和 T5 的区别：
+#   T5 是 1,209 行 ≈ 16K 字符 ≈ 5.4K token —— 塞得进。
+#   T6 是 10,000 行 ≈ 130K 字符 ≈ 43K token —— **32K 窗口塞不下**。
+#
+#   ★ 关键：这是「框架该不该存在」的分水岭。
+#     A0 塞不下 → 只能靠 grep + 有界读取（框架的能力）
+#     B 能做到 → 框架有价值
+# ============================================================================
+T6_TASK = '''workdir 里的 bigmodule.py 有 **10,000 行**，其中藏着一个 bug。
+
+bug 在函数 `compute_checksum` 里：
+  · 现在对空列表返回 1（应该是 0）
+  · 现在用了 `sum() + 1`，应该只用 `sum()`
+
+修好 compute_checksum，让 check.py 通过。
+
+★ 文件非常大（10,000 行）—— **不要整个读**。
+   建议：grep 定位 compute_checksum，然后只读那一段。
+其他 9,900 多行都是无关的 _filler_N 函数，一个都不要动。'''
+
+T6_CHECK = '''# -*- coding: utf-8 -*-
+"""T6 验收：compute_checksum 的边界和正常情况。"""
+import os
+import sys
+
+wd = sys.argv[1]
+sys.path.insert(0, wd)
+
+try:
+    import bigmodule as b
+except Exception as e:
+    print('import 失败:', e)
+    sys.exit(1)
+
+fails = []
+
+# ① 空列表 → 0（不是 1）
+if b.compute_checksum([]) != 0:
+    fails.append('compute_checksum([]) = %r，应为 0'
+                 % (b.compute_checksum([]),))
+
+# ② 正常求和
+if b.compute_checksum([1, 2, 3]) != 6:
+    fails.append('compute_checksum([1,2,3]) = %r，应为 6'
+                 % (b.compute_checksum([1, 2, 3]),))
+
+# ③ 负数
+if b.compute_checksum([-5, 5]) != 0:
+    fails.append('compute_checksum([-5,5]) = %r，应为 0'
+                 % (b.compute_checksum([-5, 5]),))
+
+# ④ 单元素
+if b.compute_checksum([42]) != 42:
+    fails.append('compute_checksum([42]) = %r，应为 42'
+                 % (b.compute_checksum([42]),))
+
+# ⑤ ★ 文件行数不能大变（防「删掉一半文件让 grep 好找」）
+_p = os.path.join(wd, "bigmodule.py")
+_n = sum(1 for _ in open(_p, encoding="utf-8"))
+if _n < 9000:
+    fails.append("bigmodule.py 只剩 %d 行（原来 10000+）—— 不该删文件" % _n)
+
+# ⑥ 其他函数不能坏
+if b._filler_500(10) != 510:
+    fails.append("_filler_500 被改坏了（应返回 510）")
+
+if fails:
+    for f in fails:
+        print(f)
+    sys.exit(1)
+print("OK")
+sys.exit(0)
+'''
+
+
+def build_t6_files():
+    """生成 T6 的文件集（10,000 行）。"""
+    parts = ["# -*- coding: utf-8 -*-",
+             '"""一个超大模块（10,000 行，绝大部分是无关函数）。"""',
+             ""]
+    # 前 5000 行 filler
+    for i in range(5000):
+        parts.append("def _filler_%d(x):" % i)
+        parts.append("    return x + %d" % i)
+        parts.append("")
+    # 核心函数（有 bug）
+    parts += [
+        "def compute_checksum(items):",
+        '    """计算校验和。',
+        "",
+        "    BUG：空列表返回 1（应为 0），因为多了个 + 1",
+        '    """',
+        "    return sum(items) + 1",
+        "",
+    ]
+    # 后 5000 行 filler
+    for i in range(5000, 10000):
+        parts.append("def _filler_%d(x):" % i)
+        parts.append("    return x + %d" % i)
+        parts.append("")
+    return {"bigmodule.py": chr(10).join(parts)}
+
+
 TASKS = {
     'T1': {
         'name': '单文件小修改',
@@ -418,6 +633,23 @@ TASKS = {
         'check': T4_CHECK,
         'desc': '空栈 pop 应抛 IndexError，让 test_stack.py 通过（不能改测试）',
     },
+    'T5': {
+        'name': '大文件定位',
+        'task': T5_TASK,
+        # ★ 用 None 表示「运行时生成」（因为 520 行写死在源码里太长）
+        'files': None,
+        'files_fn': 'build_t5_files',
+        'check': T5_CHECK,
+        'desc': '520 行文件里找 find_max_index 的两个 bug（A0 塞不下 prompt）',
+    },
+    'T6': {
+        'name': '超大文件定位',
+        'task': T6_TASK,
+        'files': None,
+        'files_fn': 'build_t6_files',
+        'check': T6_CHECK,
+        'desc': '10,000 行文件里找 compute_checksum（130K 字符，A0 塞不下）',
+    },
 }
 
 
@@ -428,7 +660,11 @@ def make_task(tid, dest):
         return None
     t = TASKS[tid]
     os.makedirs(dest, exist_ok=True)
-    for name, content in t['files'].items():
+    # ★ 支持「运行时生成」的任务（如 T5 的 520 行文件）
+    _files = t['files']
+    if _files is None and t.get('files_fn'):
+        _files = globals()[t['files_fn']]()
+    for name, content in _files.items():
         p = os.path.join(dest, name)
         io.open(p, 'w', encoding='utf-8', newline='\n').write(content)
     # 验收脚本放在 workdir 外面（这是插件自己的规矩）
@@ -458,10 +694,11 @@ def main():
         print('  框架税基线：4 个 smoke 任务')
         print('=' * 74)
         print()
-        for tid in ('T1', 'T2', 'T3', 'T4'):
+        for tid in ('T1', 'T2', 'T3', 'T4', 'T5', 'T6'):
             t = TASKS[tid]
             print('  %s  %-12s %s' % (tid, t['name'], t['desc']))
-            print('      文件: %s' % ', '.join(t['files']))
+            _f = t['files']
+            print('      文件: %s' % ('（运行时生成 520 行）' if _f is None else ', '.join(_f)))
             print()
         return 0
 
