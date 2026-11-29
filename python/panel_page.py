@@ -206,6 +206,16 @@ PAGE = r'''<!DOCTYPE html>
       <div id="ctx-meta" style="font-size:11px;color:var(--dim);
            margin-bottom:10px"></div>
       <div id="ctx-msgs" style="font-size:12px;max-height:60vh;overflow:auto;
+      <div id="ctx-prompt-box" style="display:none;margin-top:12px;border-top:1px solid #2a2440;padding-top:10px">
+        <div style="font-size:12px;color:#a78bfa;margin-bottom:6px">生成的「带历史的新要求」—— 复制下面这段，粘到主对话里发出去</div>
+        <div id="ctx-prompt-info" style="font-size:11px;color:var(--dim);margin-bottom:6px"></div>
+        <textarea id="ctx-prompt-text" readonly
+          style="width:100%;height:220px;font:12px/1.5 Consolas,monospace;background:#0d0a14;color:#d7d3e8;border:1px solid #2a2440;border-radius:6px;padding:8px;resize:vertical"></textarea>
+        <div style="margin-top:6px">
+          <button class="btn" onclick="var t=document.getElementById(&quot;ctx-prompt-text&quot;);t.focus();t.select();try{document.execCommand(&quot;copy&quot;)}catch(e){}">全选并复制</button>
+          <button class="btn" onclick="document.getElementById(&quot;ctx-prompt-box&quot;).style.display=&quot;none&quot;">收起</button>
+        </div>
+      </div>
            background:#0f1017;border:1px solid var(--line);border-radius:8px;
            padding:10px"></div>
       <div id="ctx-chat" style="margin-top:14px;border-top:1px solid var(--line);padding-top:12px">
@@ -1673,8 +1683,7 @@ async function ctxChatSend() {
 async function ctxAskMain() {
   if (!_ctxCur) { alert('先点开一个任务'); return; }
   const ask = prompt(
-    '你要让它做什么？（会跟历史一起生成一段话，你粘到主对话里就行）',
-    '');
+    '你要让它做什么？（会跟历史一起生成一段话，你粘到主对话里就行）', '');
   if (ask === null) return;   // 用户按了取消
   try {
     const r = await fetch('/api/contexts/make-prompt', {
@@ -1685,44 +1694,54 @@ async function ctxAskMain() {
     const d = await r.json();
     if (!d.ok) { alert('生成失败：' + (d.msg || '未知')); return; }
 
-    // 复制到剪贴板：先试标准 API，失败退回 execCommand
+    // ★ 2026-11-29 改：不再依赖剪贴板，也不再开新窗口。
+    //
+    //   为什么（用户实测「点了没有能粘贴的东西」）：
+    //     · DSH 是 Electron，origin 是 dsh-app://app —— 不是 secure context，
+    //       navigator.clipboard 在这些环境里经常直接 reject
+    //     · execCommand('copy') 在 Electron 里也常被禁
+    //     · window.open() 在 Electron 里可能被拦，用户什么都看不到
+    //
+    //   所以：**直接在页面上放一个 textarea，内容已经全选**，
+    //   用户 Ctrl+C 就行 —— 不依赖任何权限。
+    //   同时也顺手试一次剪贴板，成功了也告诉他。
     let copied = false;
     try {
       await navigator.clipboard.writeText(d.text);
       copied = true;
-    } catch (e1) {
-      try {
-        const ta = document.createElement('textarea');
-        ta.value = d.text;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
-        copied = true;
-      } catch (e2) { copied = false; }
-    }
+    } catch (e) { /* 静默失败，下面用 textarea 兜底 */ }
 
-    if (copied) {
-      alert('✓ 已复制（' + (d.history_chars || 0) + ' 字符历史，来自 '
-            + (d.messages || 0) + ' 条消息）\n\n'
-            + '去主对话里 Ctrl+V 粘上、直接发。\n\n'
-            + (d.saved_path ? '也存了一份：' + d.saved_path : ''));
-    } else {
-      const w = window.open('', '_blank');
-      if (w) {
-        w.document.write('<pre style="white-space:pre-wrap;font-size:12px">'
-          + d.text.replace(/[&<>]/g, function (c) {
-              return {'&': '&amp;', '<': '&lt;', '>': '&gt;'}[c];
-            }) + '</pre>');
-        w.document.title = '任务卡（手动复制）';
-      } else {
-        alert('复制失败，也开不了新窗口。文件在：' + d.saved_path);
+    const box = document.getElementById('ctx-prompt-box');
+    const ta = document.getElementById('ctx-prompt-text');
+    const info = document.getElementById('ctx-prompt-info');
+    if (box && ta) {
+      ta.value = d.text;
+      box.style.display = '';
+
+      // ★ 关键：focus + select，让用户直接 Ctrl+C
+      //   （用 setTimeout 是因为 display 刚改完，布局还没算完，
+      //    立刻 select 有时选不中）
+      setTimeout(function () {
+        ta.focus();
+        ta.select();
+      }, 30);
+
+      if (info) {
+        info.textContent =
+          (copied ? '✓ 已复制到剪贴板，也可以直接点下面文本框 Ctrl+C' : '⚠ 剪贴板不可用 —— 请点下面文本框，Ctrl+A 全选再 Ctrl+C')
+          + ' · ' + (d.history_chars || 0) + ' 字符历史 / '
+          + (d.messages || 0) + ' 条消息'
+          + (d.saved_path ? ' · 也存了一份：' + d.saved_path : '');
       }
+      box.scrollIntoView({block: 'center'});
+    } else {
+      // 连文本框都没有（理论上不会）—— 至少弹出来
+      alert('生成成功（' + d.text.length + ' 字符），但页面上没找到显示区。\n\n'
+            + '文件在：' + (d.saved_path || '（无）'));
     }
   } catch (e) { alert('请求失败：' + e); }
 }
+
 
 async function ctxContinue() {
   if (!_ctxCur) return;
