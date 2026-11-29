@@ -228,6 +228,7 @@
 | **调了不存在的 `self._html_page()`** | 类里只有 `_json()` | 连接直接断（`RemoteDisconnected`）—— 只有**真发一次 HTTP 请求**才暴露 |
 | **改了代码但页面没变** | 多个 `orch_panel` 进程 + `.pyc` 缓存比源码新 | 写了 `python/restart_panel.py`（杀进程 + 清 pyc + 验证页面长度） |
 | **FAB 扫 36 个端口刷屏** | `client.js` 扫到 8800，面板最多 +11 | 收窄到 8765-8776，**两边严格一致** |
+| **状态文件没有「谁在写」的记录**（SOL 指出的第二个洞） | 出问题时无法判断「这个终态是谁写的」 | `_write()` 现在带 `_writer`（pid + proc_started + prev_pid），task 带 `written_by`，新增 `who_wrote()` 诊断 |
 
 ---
 
@@ -284,7 +285,31 @@ python orch_setup.py --install
 
 ---
 
-## 七、下一步候选
+## 七、文档
+
+**README 从 6,372 字符补到 9,970（246 → 398 行）**，补了：
+
+- **7 个子工具表**（含 v1.0.3 新增的 grep / 
+ead_result）
+- **「上下文压力」一节** —— 六个位置的优化表 + 裁剪失败的显式规则
+- **★ 「核心原则：一开始就少读」** —— SOL 那个洞察单独成节，附
+  「读完再挑 vs 一开始就少读」四条对比、SOL 否掉 reasoning 方案的理由、
+  四个具体机制、真实验证（913 行只读 70 行 / 累计 23,502 token）
+- **「面板」一节** —— 三个按钮表（含「哪个不经过主模型」）+ 任务卡 +
+  /request/<id> + 编号三种用法 + 搜索框 + 版本角标 + 
+estart_panel.py
+- **自检命令更新**（UI 冒烟 21→33；加了渲染 15 / 契约 10 / 端到端 10）
+
+**docs/behavior-baseline.md 的「SOL 指出的两个洞」也更新了：**
+
+| 洞 | 状态 |
+|---|---|
+| ① 原子写不防「旧 attempt 覆盖新 attempt」 | ✅ 已修（675b715，inish() 加锁）。实测：有锁 0 丢 / 没锁丢 8 |
+| ② 状态文件没有「谁在写」的记录 | ✅ 已修（本版新增 _writer + who_wrote()） |
+
+---
+
+## 八、下一步候选
 
 - `check.js` 的 description 结构统一
 - 面板「按状态筛」（verified_pass / fail / unverified）
