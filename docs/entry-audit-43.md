@@ -91,6 +91,65 @@ pats = [
 
 ---
 
+## 按功能分组（依据：43 条自我描述，不是文件名）
+
+**43 个入口归成 11 组。每组标注「实现数」和「是否真重复」。**
+
+| 组 | 入口 | 实现数 | 真重复？ |
+|---|---|---|---|
+| **① 执行主循环** | `orch_agent.py`(2159) · `orch_deliver.py`(1665) · `orch_chain.py`(854) · `review_loop.py`(491) · `run_many.py`(438) · `run_pipeline.py`(140) | **6** | ❌ **不同层**：agent=通用循环 / deliver=带验收 / chain=事件链 / review=双模型审阅 / many=并发对比 / pipeline=五步打包 |
+| **② 验收与检查** | `check_impl.py`(99) · `check_branch.py`(199) · `check_coverage.py`(140) · `exec_lines.py`(150) · `report_schema.py`(149) | **5** | ❌ **不同维度**：可用性 / 分支 / 行覆盖 / 可执行行枚举 / schema 校验 |
+| **③ 裁判质量** | `judge_discrimination.py`(291) · `judge_subtle.py`(217) · `orch_regression.py`(179) · `orch_signals.py`(315) | **4** | ❌ **不同层**：空实现判别力 / 细微错误判别力 / 回归集判分 / 规则抽信号 |
+| **④ 模型管理** | `orch_models.py`(746) · `orch_probe.py`(583) · `orch_route.py`(249) | **3** | ❌ 注册表 / 探针 / 推荐，三件事 |
+| **⑤ 评审** | `orch_gate.py`(540) · `orch_judge.py`(1012) | **2** | ❌ gate=检查产物 / judge=判断任务，角色不同 |
+| **⑥ 安装与验证** | `orch_setup.py`(996) · `orch_live.py`(607) · `orch_livecheck.py`(507) · `orch_ui_smoke.py`(607) · `orch_doctor.py`(1644) · `dev_check.py`(222) | **6** | ❌ **分四层**：安装 / 注册验证 / 真起 DSH / 模拟点按钮 / 代码自检 / 秒级闸门 |
+| **⑦ 状态与面板** | `orch_status.py`(960) · `orch_panel.py`(1909) · `orch_contexts.py`(454) · `orch_chat.py`(430) | **4** | ❌ 写入器 / HTTP 服务 / 历史归档 / 纯聊天 |
+| **⑧ 统计** | `orch_history.py`(316) · `orch_cost.py`(231) · `usage_track.py`(171) | **3** | ⚠️ **半重叠**：见下 |
+| **⑨ 基础设施** | `orch_config.py`(471) · `orch_slots.py`(89) · `llm_chat_default.py`(417) · `orch_trim.py`(565) | **4** | ❌ 配置 / 槽位 / LLM 适配器 / 上下文裁剪 |
+| **⑩ 视觉** | `orch_vision.py`(611) | **1** | — |
+| **⑪ 其他** | `orch_publish.py`(376) · `orch_verify_selfcheck.py`(320) · `orch_makecheck.py`(489) · `restart_panel.py`(96) · `orch_task_template.py`(59) | **5** | ❌ 各自独立 |
+
+**合计：6+5+4+3+2+6+4+3+4+1+5 = 43 ✓**
+
+---
+
+## ⚠️ 唯一一组「半重叠」：⑧ 统计
+
+| 脚本 | 行数 | 它自己说的 | 实际用途 |
+|---|---|---|---|
+| **`orch_cost.py`** | 231 | Token 消耗统计（只看 Token，不看价格） | **CLI 报告**（`python orch_cost.py` 直接看） |
+| **`usage_track.py`** | 171 | 从 `~/.dsh/llm-usage.log` 统计 token 与花费 | **库**：`orch_env.py` 里 `from usage_track import UsageTracker`，每次调模型时记一条 |
+| **`orch_history.py`** | 316 | 把「我用过多少次」从本地痕迹里统计出来 | **CLI 报告**，看任务痕迹不是 token |
+
+**结论：`orch_cost` 和 `usage_track` 读同一个数据源（`llm-usage.log`），但：**
+- **`usage_track` 是**写入方 + 类库**（提供 `UsageTracker`）**
+- **`orch_cost` 是**读取方 + 报告**（CLI）**
+
+**→ **一个是库、一个是 CLI，不算重复**。合并会把「记用量」和「看用量」耦在一起。**
+
+**→ 但这两个**功能上是同一件事的两端**，文档里该写清楚它们的关系（否则下次又会被当成重复）。**
+
+---
+
+## 所以「43 → 3-4 个」这个建议为什么不成立
+
+**第三方评审说「22 个 CLI 能合并到 3-4 个」。**
+
+**实际：**
+
+| 事实 | 数据 |
+|---|---|
+| 真实入口数 | **43**（不是 22） |
+| **零引用**（可删） | **0** |
+| **真重复的组** | **0**（唯一半重叠的 ⑧ 是库+CLI，不该合） |
+| 每组内的实现 | 每一组内部都是**不同层/不同维度**，不是替代关系 |
+
+**→ 能合并的**一个都没有**。**
+
+**→ 这条建议的**前提（数字）和推理（同组即冗余）都不成立**。**
+
+---
+
 ## 那「结构层」的问题在哪？
 
 **不在入口数。在这四个文件：**
