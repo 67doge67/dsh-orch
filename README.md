@@ -200,6 +200,94 @@ python orch_deliver.py --inherit-from <旧job_id> \
 **成对处理 `tool_call` / `tool_result`**（不会留下孤立的调用或结果），
 原始任务描述**永不删**（它自己超限才截断）。
 
+## 上下文压力（v1.0.3）
+
+**每个工位只背自己该背的上下文。**
+
+| 位置 | 优化 |
+|---|---|
+| **派活执行（agent 主循环）** | 默认裁到 **110K token**（`--max-ctx-tokens` 可调）。★ 有未完成 `tool_call` 时**拒绝发送**，不裁半个调用 |
+| **评审员** | 产物超过 200K 字符 → 给「文件清单 + 每文件开头」，不给全文。实测 **560KB → 3.4KB（降 99.4%）** |
+| **历史继承** | `--inherit-from` 按「和新任务的重合词」挑片段，默认预算 60000。实测：相关片段留 5/5，无关留 0/5 |
+| **`read_file`** | 默认只读 400 行，明确声明「未返回哪几段 + 怎么继续读」 |
+| **大工具结果** | 超 6000 字符 → 存快照，上下文里只留 `result_id: r1` 引用块 |
+| **插件自己** | 工具描述压了 **77%**（2,215 → 551 字符）；参数描述压了 **72%** |
+
+**★ 裁剪失败的规则：显式失败，不静默。**
+
+`self_check` 不过 / head 超限 / 有未完成 `tool_call` → **报错并停止**，不发明文未裁的请求。
+
+**怎么看省了多少：**
+
+```bash
+python orch_cost.py       # 按角色 / 按模型 / 按天 三张 Token 表
+```
+
+**只看 Token，不算钱** —— 走代理和走官方单价能差 100 倍，价格不是客观指标，Token 才是。
+
+**详细说明**（裁什么、怎么判「相关」、SOL 的四条硬要求）→
+`~/.dsh/accounts/dsh-orch.md`（这是**按需读**的知识仓库，平时不占上下文）
+
+---
+
+## 面板（点按钮就能执行，v1.0.3）
+
+```bash
+python python/orch_panel.py        # → http://127.0.0.1:8765/
+```
+
+**⚠ 改了 `panel_page.py` 之后必须用这个重启**（杀所有进程 + 清 `.pyc` + 验证页面长度）：
+
+```bash
+python python/restart_panel.py
+```
+
+### 三个按钮
+
+| 按钮 | 干什么 | 经过主模型吗 |
+|---|---|---|
+| **在这基础上继续做（派 agent）** | 拿旧任务直接派活，agent 自己 `--inherit-from` 读历史 | **❌ 不经过，零损耗** |
+| **问主模型（生成可粘贴的话）** | 生成一张 **261 字符**极简任务卡（只给编号，不塞历史） | ✅ 但只几十字 |
+| **自检** | 页面内诊断，不依赖 Console | — |
+
+**判据：** 要**执行** → 左边那个；要**判断/决策** → 右边那个。
+
+### 任务卡
+
+极简，就这些：
+
+```
+【续做任务】
+编号：736d2d5fec44
+模型：deepseek-chat
+目录：C:\...\work
+上次：verified_pass
+
+要求：（你填的）
+
+---
+（要看细节：python orch_contexts.py show 736d2d5fec44）
+```
+
+**也能存成链接**（`/request/<编号>-<时间戳>`）—— 打开是独立页面，
+有「全选并复制」「下载 .md」。内容存在 `~/.dsh/orch-requests/`。
+
+**为什么用链接而不是剪贴板：** Electron 的 `dsh-app://` 不是 secure context，
+剪贴板 API 拿不到；但**一个普通链接在哪都能开**。
+
+### 编号（job_id）
+
+**编号就是任务身份证，三种用法：**
+
+1. **面板里点编号** → 复制（底部飘一句「已复制编号 xxx」）
+2. **直接跟我说**：「用 `6ddf85e8` 接着做 XXX」
+3. **命令行**：`python orch_contexts.py show 6ddf85e8`
+
+**面板里还有搜索框** —— 编号前几位 / 模型名 / 任务关键词 / 结论都能筛。
+**右下角有版本角标**，一眼确认是不是新版。
+
+---
+
 ## 11 个工具速查
 
 **按你要做的事选**（完整的可复制样例在 `examples/tool-calls.json`）：
@@ -221,6 +309,21 @@ python orch_deliver.py --inherit-from <旧job_id> \
 - `orch_agent` 会读写执行，但**不管对不对**（模型说 done 就停）
 - `orch_deliver` 会跑你给的验收命令并给三态结论 —— **要「到底行不行」的答案就用它**
 
+**`orch_agent` 内部的 7 个子工具**（v1.0.3 加了后三个）：
+
+| 子工具 | 干什么 |
+|---|---|
+| `read_file` | 读文件一段。**默认只读 400 行**，会明确告诉你「未返回哪几行、怎么继续读」 |
+| `write_file` | 写文件（覆盖） |
+| `list_dir` | 列目录 |
+| `run_cmd` | 跑命令（限白名单前缀） |
+| `see_image` | 看图 |
+| **`grep`** | **按行号定位**，不用读整个文件（v1.0.3 新增） |
+| **`read_result`** | **取回被移出上下文的大结果**（v1.0.3 新增） |
+
+> 为什么要 `grep` 和「默认只读 400 行」：**让模型一开始就少读**。
+> 实测：一个 913 行的文件，模型用 `grep` 定位后只读了 70 行就答对了。
+
 ---
 
 
@@ -229,10 +332,15 @@ python orch_deliver.py --inherit-from <旧job_id> \
 ## 想确认它没坏（30 秒）
 
 ```bash
-python orch_doctor.py          # 体检：47 项，全过才算好
-python tests/readme_check.py   # 这个 README 和代码有没有说岔
-python orch_ui_smoke.py        # 面板的 UI 层（21 项）
+python orch_doctor.py              # 体检：47 项，全过才算好
+python tests/readme_check.py       # 这个 README 和代码有没有说岔
+python orch_ui_smoke.py            # 面板的 UI 层（33 项）
+node tests/panel_render_test.mjs   # 面板列表渲染（15 项，不需要浏览器）
+node --test tests/contract.test.mjs  # 工具契约（10 项）
+python tests/e2e_deliver.py        # 端到端交付（10 项）
 ```
+
+**全套 12 个套件都绿才算好。**
 
 **要求 Python 3.11+**（CI 只在 3.11 / 3.12 上验证过）。
 **详细的自检体系**（三层各自验什么）→ [docs/dev.md](docs/dev.md)。
