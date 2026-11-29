@@ -1443,10 +1443,19 @@ class Handler(BaseHTTPRequestHandler):
                 #
                 #   unseen_done = 「完成了但用户还没看过的」数量。
                 #   FAB 拿到它 > 0 就把小点点染成橙色。
+                # ★ 2026-11-29 加（用户：「每个对话的面板完全独立」）：
+                #   ?session=xxx → 只统计这个会话的（黄点只亮本对话的）
+                #   不带         → 统计全部（兼容）
+                try:
+                    from urllib.parse import urlparse as _up2, parse_qs as _pq2
+                    _q2 = _pq2(_up2(self.path).query or '')
+                    _sess = (_q2.get('session') or [''])[0].strip()
+                except Exception:
+                    _sess = ''
                 _unseen = 0
                 try:
                     import orch_status as _os2
-                    _unseen = _os2.count_unseen_done()
+                    _unseen = _os2.count_unseen_done(_sess)
                 except Exception:
                     _unseen = 0
                 _body = json.dumps(

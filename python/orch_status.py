@@ -320,7 +320,7 @@ def _trim_finished(d):
     return d
 
 
-def count_unseen_done():
+def count_unseen_done(session_id=''):
     """有多少个任务「完成了但用户还没看过」。
 
     ★ 用途（2026-11-29，的设计）：
@@ -338,6 +338,10 @@ def count_unseen_done():
     for t in (d.get('finished_recent') or []):
         ended = t.get('ended') or ''
         if not ended:
+            continue
+        # ★ 2026-11-29 加（用户：「每个对话的面板完全独立」）：
+        #   传了 session_id 就只数这个会话的；不传就数全部（兼容）。
+        if session_id and str(t.get('session_id') or '') != session_id:
             continue
         # ended 是 'YYYY-MM-DDTHH:MM:SS'，字符串比较即可
         if ended > last:
