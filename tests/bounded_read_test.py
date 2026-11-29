@@ -64,16 +64,25 @@ def main():
             out.count('\n') < 500 and 'line 401' not in out,
             '输出 %d 字符' % len(out))
 
-        # ---------- ② 小文件说是全文 ----------
+        # ---------- ② 小文件：不加任何元信息（减税后的行为）----------
         out2, _ = A._tool_read_file({'path': 'small.py'}, wd)
-        add('② 小文件声明「全文」', '全文' in out2,
-            out2.split('\n')[0][:60])
+        add('② 小文件不加元信息（减税）',
+            '全文' not in out2 and 'truncated' not in out2
+            and out2.strip().startswith('a = 1'),
+            out2[:40].replace('\n', ' '))
         add('② 小文件没有「未返回」', '未返回' not in out2)
 
         # ---------- ③ 未返回声明 + 继续读 ----------
-        add('③ 声明了未返回范围', '未返回' in out and '401-500' in out,
+        add('③ 截断时明确标了 truncated', 'truncated' in out,
             out.split('\n')[0][:70])
-        add('③ 给了继续读的指令', '继续读' in out and 'offset=401' in out)
+        add('③ 标了总行数（防误判文件长度）', '/500' in out,
+            out.split('\n')[0][:70])
+        add('③ 给了怎么继续读', 'request 401-500' in out or 'request 401' in out,
+            out.split('\n')[0][:70])
+        add('③ 格式是一行（不是两行指令）',
+            out.split('\n')[0].count('[') == 1
+            and out.split('\n')[0].count(']') == 1,
+            out.split('\n')[0][:70])
 
         # ---------- ④ 非法参数明确报错 ----------
         o4, e4 = A._tool_read_file({'path': 'big.py', 'limit': 0}, wd)
@@ -89,7 +98,7 @@ def main():
         o8, _ = A._tool_read_file({'path': 'big.py', 'offset': 450,
                                    'limit': 30}, wd)
         add('⑤ 指定范围能读到', 'line 450' in o8)
-        add('⑤ 指定范围声明了前面未返回', '第 1-449 行' in o8,
+        add('⑤ 指定范围标了 before（有前面未给）', 'before' in o8,
             o8.split('\n')[0][:70])
 
         # ---------- ⑥ grep ----------

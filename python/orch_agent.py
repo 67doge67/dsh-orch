@@ -936,26 +936,43 @@ def _tool_read_file(args, workdir):
 
     # 单次字符上限（防超长行）
     if len(text) > MAX_READ:
-        text = (text[:MAX_READ]
-                + '\n…（这一段超过 %d 字符，已截断；用 offset/limit 细看）'
-                % MAX_READ)
+        # ★ 减税：压成一行（原来那句 39 字符）
+        text = text[:MAX_READ] + '\n[char-truncated at %d]' % MAX_READ
 
     shown_end = off + len(seg)
-    # 整份都给了 → 明确说是全文；否则明确说未返回哪段
+
+    # ★ 2026-11-29 减税（Astra 的判据：「只保留会改变下一步决策的信息」）：
+    #
+    #   改前：
+    #     全文 → [calc.py 共 15 行 —— 以下是**全文**]        ← 27 字符纯噪音
+    #     截断 → [a.py 共 500 行 · 本次返回第 1-400 行 · **未返回**：...]
+    #            [继续读：read_file(path="a.py", offset=401, limit=400)]
+    #                                                    ← 70+ 字符两行
+    #
+    #   改后：
+    #     全文 → （什么都不加）                              ← 模型看到内容就是全部
+    #     截断 → [lines 1-400/500; truncated; request 401-500] ← 45 字符一行
+    #
+    #   ★ 为什么全文可以完全不加：模型能看到「内容到这里就结束了」，
+    #     它不需要我告诉它「这是全文」—— 那是在替它做它自己能做的判断。
+    #   ★ 为什么截断必须留：SOL 的硬要求「不要偷偷截断」。
+    #     不留标记，模型会以为文件就这么长。
     if off == 0 and shown_end >= total:
-        head = ('[%s 共 %d 行 —— 以下是**全文**]\n'
-                % (args.get('path'), total))
+        # 全文 —— 不加任何头
+        head = ''
     else:
-        head = ('[%s 共 %d 行 · 本次返回第 %d-%d 行 · **未返回**：%s]\n'
-                % (args.get('path'), total, off + 1, shown_end,
-                   _未返回说明(total, off, shown_end)))
+        # 截断 —— 压成一行（Astra 给的格式）
+        _parts = ['lines %d-%d/%d' % (off + 1, shown_end, total),
+                  'truncated']
         if shown_end < total:
-            head += ('[继续读：read_file(path="%s", offset=%d, limit=%d)]\n'
-                     % (args.get('path'), shown_end + 1, DEFAULT_READ_LINES))
+            _parts.append('request %d-%d'
+                          % (shown_end + 1,
+                             min(total, shown_end + DEFAULT_READ_LINES)))
         if off > 0:
-            head += ('[看前面：read_file(path="%s", offset=%d, limit=%d)]\n'
-                     % (args.get('path'), max(1, off - DEFAULT_READ_LINES + 1),
-                        DEFAULT_READ_LINES))
+            _parts.append('before %d'
+                          % max(1, off - DEFAULT_READ_LINES + 1))
+        head = '[' + '; '.join(_parts) + ']\n'
+
     return head + text, False
 def _tool_grep(args, workdir):
     """在一个文件或目录里找匹配的行，返回「文件:行号: 内容」。
@@ -1043,8 +1060,10 @@ def _tool_write_file(args, workdir):
     os.makedirs(os.path.dirname(p) or workdir, exist_ok=True)
     content = args.get('content') or ''
     io.open(p, 'w', encoding='utf-8', newline='').write(content)
-    return '已写入 %s（%d 字符 / %d 行）' % (
-        args.get('path'), len(content), content.count('\n') + 1), False
+    # ★ 2026-11-29 减税：去掉「（N 字符 / M 行）」
+    #   那个信息对「下一步做什么」没有影响 —— 模型已经知道自己写了什么。
+    #   Astra：「只保留会改变模型下一步决策的信息。」
+    return '已写入 %s' % args.get('path'), False
 
 
 
