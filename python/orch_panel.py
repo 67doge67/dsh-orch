@@ -554,7 +554,8 @@ class Handler(BaseHTTPRequestHandler):
                             'task_preview') or ''),
                         _turns, _msg)
                     # 模型：默认沿用归档里的
-                    _model = _meta.get('model') or 'deepseek:deepseek-chat'
+                    _model = _ch.normalize_model_spec(
+                        _meta.get('model') or 'deepseek:deepseek-chat')
                     import orch_agent as _oa2
                     _prov, _m = _oa2.split_model(_model)
                     _ans, _err, _cmeta = _ch.call_chat_llm(
@@ -623,7 +624,9 @@ class Handler(BaseHTTPRequestHandler):
                                     'msg': '缺少工作目录（旧归档里也没记）'}, 400)
                         return
                     # 模型：默认沿用旧的
-                    _model = _meta.get('model') or 'deepseek:deepseek-chat'
+                    import orch_chat as _chc
+                    _model = _chc.normalize_model_spec(
+                        _meta.get('model') or 'deepseek:deepseek-chat')
                     # 验收命令：如果是字符串，包成 argv JSON 交给 --verify
                     import json as _j5
                     _vspec = _verify

@@ -1558,7 +1558,15 @@ def main():
     #   全都在作用域里，而且任务已经跑完了（不会再变）。
     _arch_dir = archive_context(
         job_id=getattr(a, 'status_id', None),
-        model=model, provider=provider, workdir=workdir,
+        # ★ 2026-11-29 修（实测：面板聊天报「ERR 未知 provider」）：
+        #   原来只存 model（不带 provider）→ 归档里是 'deepseek-chat'。
+        #   后来 split_model('deepseek-chat') 兜底成 provider='provider'
+        #   → llm_chat.py 不认识 → 聊天直接失败。
+        #   改成存**完整规格** provider:model，这样任何调用方都能直接用。
+        model=('%s:%s' % (provider, model)) if provider and provider != 'provider'
+              else ('deepseek:%s' % model if 'deepseek' in model.lower()
+                    else model),
+        provider=provider, workdir=workdir,
         messages=messages, stop_reason=stop_reason, rounds=rounds,
         seconds=round(dt, 1), tin=tin, tout=tout,
         mode=getattr(a, 'context_mode', 'continue'))

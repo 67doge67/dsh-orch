@@ -39,6 +39,41 @@ import sys
 import time
 
 
+def normalize_model_spec(spec):
+    """把归档里的 model 补成 llm_chat.py 能认的规格。
+
+    ★ 为什么需要（实测踩过）：
+      旧归档里存的是 'deepseek-chat'（不带 provider）。
+      split_model('deepseek-chat') 兜底成 provider='provider'
+      → llm_chat.py 不认识 → 「ERR 未知 provider，且没有 --base」。
+
+    规则：
+      · 已经带 ':' → 原样返回
+      · 以 deepseek 开头 → 'deepseek:' + spec
+      · 以 claude/opus/fable/haiku 开头 → 'mfclaude:' + spec（走代理）
+      · 以 glm 开头 → 'glm:' + spec
+      · 以 gemini 开头 → 'gemini:' + spec
+      · gpt/o1/o3 开头 → 'mfopenai:' + spec
+      · 其它 → 原样（让上层报错，不猜）
+    """
+    if not spec:
+        return spec
+    if ':' in spec:
+        return spec
+    m = spec.lower()
+    if m.startswith('deepseek'):
+        return 'deepseek:' + spec
+    if m.startswith(('claude', 'opus', 'fable', 'haiku')):
+        return 'mfclaude:' + spec
+    if m.startswith('glm'):
+        return 'glm:' + spec
+    if m.startswith('gemini'):
+        return 'gemini:' + spec
+    if m.startswith(('gpt', 'o1', 'o3')):
+        return 'mfopenai:' + spec
+    return spec
+
+
 def messages_to_history_text(messages, max_chars_per_item=1500,
                              max_total_chars=60000):
     """把 agent 的 messages 转成「历史事件文本」。
