@@ -23,7 +23,14 @@ jobs:
       matrix:
         # 2026-11-28 瘦身（用户：「我们就只弄在 windows 系统里面呗」）
         # 原来 2 os × 2 node × 3 python = 12 job，现在 1×2×2 = 4 job
-        os: [windows-latest]
+        #
+        # ★ 2026-11-29 加回 ubuntu-latest（外部评审指出「跨平台是纸面承诺」）：
+        #   评审实测：「我在 Linux 下跑 tests/contract.test.mjs：11 项里挂 1 项，
+        #             spawn python.exe ENOENT」
+        #   那个 bug 已修（lib/config.js 的 resolvePython 现在按平台分支），
+        #   但**不跑 CI 的修复等于没验证** —— 这是今天的教训「报错消失 ≠ bug 修好」。
+        #   所以加回来：2 os × 2 node × 2 py = 8 job。
+        os: [windows-latest, ubuntu-latest]
         node: ['20', '22']
         # 3.10 也测一下 —— README 说「3.9/3.10 大概能跑」，
         # 那句话要有验证撑着，不然就是空承诺
