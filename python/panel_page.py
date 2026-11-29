@@ -188,6 +188,19 @@ PAGE = r'''<!DOCTYPE html>
         <span style="flex:1"></span>
         <button class="btn" onclick="ctxLoad()">刷新</button>
       </div>
+      <!-- ★ 2026-11-29（用户的要求）：编号要标清楚，而且能直接拿来用 -->
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap">
+        <input id="ctx-search" type="text" placeholder="搜编号 / 模型 / 任务关键词（编号可以只打前几位）"
+          oninput="ctxRenderList()"
+          style="flex:1;min-width:220px;font-size:12px;padding:6px 8px;background:#0d0a14;color:#d7d3e8;border:1px solid #2a2440;border-radius:6px">
+        <span id="ctx-count" style="font-size:11px;color:var(--dim)"></span>
+      </div>
+      <div style="font-size:11px;color:var(--dim);margin-bottom:8px;line-height:1.7">
+        💡 <b>编号就是任务身份证</b>，三种用法：
+        ① 点编号复制；
+        ② 直接跟我说「<i>用 6ddf85e8 接着做…</i>」；
+        ③ 命令行 <code>python orch_contexts.py show &lt;编号&gt;</code>
+      </div>
       <div id="ctx-list" style="font-size:12px">加载中…</div>
     </div>
     <div class="card" id="ctx-viewer" style="display:none;margin-top:10px">
@@ -1570,7 +1583,10 @@ tick(); setInterval(tick, 2000);
 //   用户：「每一个对话的清理可以在面板那里专门是一个栏。
 //   可以让用户点进去看，也可以执行清理任务。」
 // ============================================================
-let _ctxCur = null, _ctxOff = 0, _ctxTotal = 0;
+let _ctxCur = null
+let _ctxItems = [];   // ★ 2026-11-29：缓存列表数据，供搜索筛选
+let _ctxRoot = "";
+let _ctxOff = 0, _ctxTotal = 0;
 
 function _ctxFmt(bytes) {
   if (!bytes) return "0B";
@@ -1599,14 +1615,51 @@ async function ctxLoad() {
         '<span style="font-size:11px">位置：' + _ctxEsc(d.root) + "</span></div>";
       return;
     }
-    let h = '<table style="width:100%;border-collapse:collapse">';
-    h += '<tr style="color:var(--dim);font-size:11px;text-align:left">' +
-         "<th style=\"padding:6px 4px\">job_id</th><th>模型</th>" +
-         "<th>时间</th><th>大小</th><th>结论</th><th>任务</th><th></th></tr>";
-    d.items.forEach(function(it) {
+    // ★ 2026-11-29：把数据存起来，交给 ctxRenderList 渲染
+    //   （这样搜索框能实时筛选，不用重新请求）
+    _ctxItems = d.items || [];
+    _ctxRoot = d.root || "";
+    ctxRenderList();
+    return;
+  } catch (e) { box.textContent = "请求失败：" + e; }
+}
+
+// ---- 渲染列表（支持搜索筛选）----
+function ctxRenderList() {
+  const box = document.getElementById("ctx-list");
+  const kw = (document.getElementById("ctx-search") || {}).value || "";
+  const k = kw.trim().toLowerCase();
+  const cntEl = document.getElementById("ctx-count");
+
+  // 筛选：编号 / 模型 / 任务 / 结论 任一包含关键词
+  const items = (_ctxItems || []).filter(function (it) {
+    if (!k) return true;
+    return (String(it.job_id || "").toLowerCase().indexOf(k) >= 0) ||
+           (String(it.model || "").toLowerCase().indexOf(k) >= 0) ||
+           (String(it.task_preview || "").toLowerCase().indexOf(k) >= 0) ||
+           (String(it.conclusion || "").toLowerCase().indexOf(k) >= 0);
+  });
+  if (cntEl) {
+    cntEl.textContent = k
+      ? ("筛出 " + items.length + " / " + (_ctxItems || []).length)
+      : ("共 " + (_ctxItems || []).length + " 个");
+  }
+
+  if (!items.length) {
+    box.innerHTML = '<div style="color:var(--dim);padding:14px 0">'
+      + (k ? "没有匹配「" + _ctxEsc(kw) + "」的任务" : "还没有归档")
+      + '</div>';
+    return;
+  }
+
+  function renderRow(it) {
       const jid = _ctxEsc(it.job_id);
       h += '<tr style="border-top:1px solid var(--line)">' +
-        '<td style="padding:6px 4px;font-family:monospace;font-size:11px">' + jid + "</td>" +
+        '<td style="padding:6px 4px;font-family:monospace;font-size:11px"' +
+        ' title="点一下复制编号">' +
+        '<span onclick="ctxCopyId(\'' + jid + '\')" ' +
+        'style="cursor:pointer;color:#7aa8f0;border-bottom:1px dashed #4c3f7a">' +
+        jid + '</span></td>' +
         '<td style="font-size:11px">' + _ctxEsc(it.model || "?") + "</td>" +
         '<td style="font-size:11px;color:var(--dim)">' + _ctxEsc(it.archived_at || "") + "</td>" +
         '<td style="font-size:11px">' + _ctxFmt(it.size_bytes) + "</td>" +
@@ -1617,12 +1670,61 @@ async function ctxLoad() {
         'onclick="ctxOpen(\'' + jid + '\')">看</button> ' +
         '<button class="btn" style="padding:2px 8px;font-size:11px;color:#f87171" ' +
         'onclick="ctxDel(\'' + jid + '\')">删除</button></td></tr>';
-    });
-    h += "</table>";
-    h += '<div style="color:var(--dim);font-size:11px;margin-top:8px">共 ' +
-         d.count + " 个 · 位置：" + _ctxEsc(d.root) + "</div>";
-    box.innerHTML = h;
-  } catch (e) { box.textContent = "请求失败：" + e; }
+  }
+
+  let h = '<table style="width:100%;border-collapse:collapse">';
+  h += '<tr style="color:var(--dim);font-size:11px;text-align:left">' +
+       '<th style="padding:6px 4px">编号</th><th>模型</th>' +
+       '<th>时间</th><th>大小</th><th>结论</th><th>任务</th><th></th></tr>';
+  items.forEach(function (it) { h += renderRow(it); });
+  h += "</table>";
+  h += '<div style="color:var(--dim);font-size:11px;margin-top:8px">'
+    + '位置：' + _ctxEsc(_ctxRoot) + '</div>';
+  box.innerHTML = h;
+}
+
+// ---- 复制编号（剪贴板拿不到就弹页内框）----
+function ctxCopyId(jid) {
+  const txt = String(jid);
+  function fallback() {
+    const ta = document.getElementById('ctx-prompt-text');
+    const bx = document.getElementById('ctx-prompt-box');
+    const inf = document.getElementById('ctx-prompt-info');
+    if (ta && bx) {
+      bx.style.display = '';
+      ta.value = txt;
+      if (inf) inf.textContent = '编号：' + txt + '（已选中，Ctrl+C）';
+      ta.focus(); ta.select();
+      bx.scrollIntoView({block: 'center'});
+    } else {
+      alert('编号：' + txt);
+    }
+  }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(txt).then(
+      function () { ctxFlash('已复制编号 ' + txt); },
+      fallback);
+  } else {
+    fallback();
+  }
+}
+
+// ---- 小提示（不用 alert，避免打断）----
+function ctxFlash(msg) {
+  let el = document.getElementById('ctx-flash');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'ctx-flash';
+    el.style.cssText = 'position:fixed;left:50%;bottom:24px;'
+      + 'transform:translateX(-50%);background:#1e3a2e;color:#9fe8b8;'
+      + 'border:1px solid #2f6b4f;border-radius:8px;padding:8px 16px;'
+      + 'font-size:12px;z-index:2147483647;transition:opacity .3s';
+    document.body.appendChild(el);
+  }
+  el.textContent = msg;
+  el.style.opacity = '1';
+  clearTimeout(el._t);
+  el._t = setTimeout(function () { el.style.opacity = '0'; }, 1400);
 }
 
 async function ctxOpen(jid) {
