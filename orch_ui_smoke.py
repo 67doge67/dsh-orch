@@ -299,9 +299,10 @@ def check_http():
                 r'data-tab="(\w+)"[\s\S]{0,200}?>([^<]+)</button>', _html)
             _names = [t[0] for t in _tabs]
             # 期望的 5 个页签（顺序也对）
-            _EXPECT = ['status', 'models', 'slots', 'usage', 'settings']
+            _EXPECT = ['status', 'models', 'slots', 'usage', 'settings',
+                       'contexts']
             _miss = [x for x in _EXPECT if x not in _names]
-            add('页签结构完整（5 个，含 usage 和 settings）',
+            add('页签结构完整（6 个，含 contexts）',
                 not _miss,
                 ('缺：%s' % ', '.join(_miss)) if _miss
                 else ', '.join('%s(%s)' % (t[1].strip(), t[0])

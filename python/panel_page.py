@@ -167,12 +167,43 @@ PAGE = r'''<!DOCTYPE html>
             title="看 token 花在哪儿：按模型 / 按小时 / 输入最大的几次">用量</button>
     <button class="tab" data-tab="settings"
             title="改插件设置：自启 / 默认模式 / 工具开关 / 超时 / 路径">设置</button>
+    <button class="tab" data-tab="contexts"
+            title="每个 agent 任务的对话历史归档：点开看、删掉、在这基础上继续做">上下文</button>
   </div>
 
   <div id="err"></div>
   <div id="pending-bar" style="display:none;margin:10px 0;padding:10px 14px;
        background:#1d1a2e;border:1px solid #3a3357;border-radius:9px;
        font-size:12px;color:#c4b5fd"></div>
+
+  <!-- ===== 上下文页（2026-11-29，C 方案） ===== -->
+  <div id="page-contexts" style="display:none">
+    <div class="card" style="margin-top:10px">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
+        <b style="font-size:13px">对话历史归档</b>
+        <span style="color:var(--dim);font-size:11px">
+          每个 agent 任务的完整对话存在 ~/.dsh/orch-contexts/
+        </span>
+        <span style="flex:1"></span>
+        <button class="btn" onclick="ctxLoad()">刷新</button>
+      </div>
+      <div id="ctx-list" style="font-size:12px">加载中…</div>
+    </div>
+    <div class="card" id="ctx-viewer" style="display:none;margin-top:10px">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
+        <b style="font-size:13px" id="ctx-title">—</b>
+        <span style="flex:1"></span>
+        <button class="btn" onclick="ctxClose()">关闭</button>
+        <button class="btn" id="ctx-more" style="display:none"
+                onclick="ctxLoadMore()">载入更多</button>
+      </div>
+      <div id="ctx-meta" style="font-size:11px;color:var(--dim);
+           margin-bottom:10px"></div>
+      <div id="ctx-msgs" style="font-size:12px;max-height:60vh;overflow:auto;
+           background:#0f1017;border:1px solid var(--line);border-radius:8px;
+           padding:10px"></div>
+    </div>
+  </div>
 
   <!-- ===== 状态页 ===== -->
   <div id="page-status">
@@ -1431,6 +1462,156 @@ document.getElementById('btn-note').addEventListener('click', async () => {
 })();
 
 tick(); setInterval(tick, 2000);
+
+// ============================================================
+// 上下文页（2026-11-29，C 方案）
+//   用户：「每一个对话的清理可以在面板那里专门是一个栏。
+//   可以让用户点进去看，也可以执行清理任务。」
+// ============================================================
+let _ctxCur = null, _ctxOff = 0, _ctxTotal = 0;
+
+function _ctxFmt(bytes) {
+  if (!bytes) return "0B";
+  const u = ["B", "KB", "MB", "GB"];
+  let i = 0, n = bytes;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return (i === 0 ? n + "B" : n.toFixed(1) + u[i]);
+}
+function _ctxEsc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"]/g, function(c) {
+    return {"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c];
+  });
+}
+
+async function ctxLoad() {
+  const box = document.getElementById("ctx-list");
+  box.textContent = "加载中…";
+  try {
+    const r = await fetch("/api/contexts",
+      {headers: {"X-Orch-Token": PANEL_TOKEN}});
+    const d = await r.json();
+    if (!d.ok) { box.textContent = "出错：" + (d.msg || "未知"); return; }
+    if (!d.count) {
+      box.innerHTML = '<div style="color:var(--dim);padding:16px 0">' +
+        "还没有归档。跑过任务后会自动出现在这里。<br>" +
+        '<span style="font-size:11px">位置：' + _ctxEsc(d.root) + "</span></div>";
+      return;
+    }
+    let h = '<table style="width:100%;border-collapse:collapse">';
+    h += '<tr style="color:var(--dim);font-size:11px;text-align:left">' +
+         "<th style=\"padding:6px 4px\">job_id</th><th>模型</th>" +
+         "<th>时间</th><th>大小</th><th>结论</th><th>任务</th><th></th></tr>";
+    d.items.forEach(function(it) {
+      const jid = _ctxEsc(it.job_id);
+      h += '<tr style="border-top:1px solid var(--line)">' +
+        '<td style="padding:6px 4px;font-family:monospace;font-size:11px">' + jid + "</td>" +
+        '<td style="font-size:11px">' + _ctxEsc(it.model || "?") + "</td>" +
+        '<td style="font-size:11px;color:var(--dim)">' + _ctxEsc(it.archived_at || "") + "</td>" +
+        '<td style="font-size:11px">' + _ctxFmt(it.size_bytes) + "</td>" +
+        '<td style="font-size:11px">' + _ctxEsc(it.conclusion || "-") + "</td>" +
+        '<td style="font-size:11px">' + _ctxEsc((it.task_preview || "").slice(0, 40)) + "</td>" +
+        '<td style="text-align:right;white-space:nowrap">' +
+        '<button class="btn" style="padding:2px 8px;font-size:11px" ' +
+        'onclick="ctxOpen(\'' + jid + '\')">看</button> ' +
+        '<button class="btn" style="padding:2px 8px;font-size:11px;color:#f87171" ' +
+        'onclick="ctxDel(\'' + jid + '\')">删除</button></td></tr>';
+    });
+    h += "</table>";
+    h += '<div style="color:var(--dim);font-size:11px;margin-top:8px">共 ' +
+         d.count + " 个 · 位置：" + _ctxEsc(d.root) + "</div>";
+    box.innerHTML = h;
+  } catch (e) { box.textContent = "请求失败：" + e; }
+}
+
+async function ctxOpen(jid) {
+  _ctxCur = jid; _ctxOff = 0;
+  document.getElementById("ctx-viewer").style.display = "";
+  document.getElementById("ctx-title").textContent = jid;
+  document.getElementById("ctx-msgs").textContent = "加载中…";
+  await ctxFetch();
+}
+
+async function ctxFetch() {
+  const r = await fetch("/api/contexts/show?id=" + encodeURIComponent(_ctxCur) +
+                        "&offset=" + _ctxOff,
+                        {headers: {"X-Orch-Token": PANEL_TOKEN}});
+  const d = await r.json();
+  if (!d.ok) {
+    document.getElementById("ctx-msgs").textContent = "出错：" + (d.msg || "未知");
+    return;
+  }
+  _ctxTotal = d.total;
+  const m = d.meta || {};
+  document.getElementById("ctx-meta").innerHTML =
+    "模型 <b>" + _ctxEsc(m.model) + "</b> · 轮数 " + _ctxEsc(m.rounds) +
+    " · 用时 " + _ctxEsc(m.seconds) + "s · 结论 " + _ctxEsc(m.conclusion || "-") +
+    '<br>工作目录 <code style="font-size:10px">' + _ctxEsc(m.workdir || "") + "</code>";
+  if (d.messages && d.messages.length) {
+    const html = d.messages.map(function(x, i) {
+      return _ctxRenderMsg(x, d.offset + i);
+    }).join("");
+    if (_ctxOff === 0) document.getElementById("ctx-msgs").innerHTML = html;
+    else document.getElementById("ctx-msgs").insertAdjacentHTML("beforeend", html);
+    _ctxOff += d.messages.length;
+  }
+  const more = document.getElementById("ctx-more");
+  more.style.display = (_ctxOff < _ctxTotal) ? "" : "none";
+  more.textContent = "载入更多（" + _ctxOff + " / " + _ctxTotal + "）";
+}
+
+function _ctxRenderMsg(m, idx) {
+  const role = m.role || "?";
+  const colors = {system: "#c4b5fd", user: "#7dd3fc",
+                  assistant: "#86efac", tool: "#fbbf24"};
+  const color = colors[role] || "#94a3b8";
+  let h = '<div style="margin:10px 0 4px;color:' + color +
+          ';font-size:11px">[' + idx + "] " + role + "</div>";
+  let content = m.content;
+  if (content == null) content = "";
+  if (typeof content !== "string") content = JSON.stringify(content, null, 2);
+  h += '<div style="white-space:pre-wrap;word-break:break-word;' +
+       'background:#0b0c12;padding:8px;border-radius:6px;font-size:11px">' +
+       _ctxEsc(content.slice(0, 4000));
+  if (content.length > 4000) {
+    h += "…（还有 " + (content.length - 4000) + " 字符）";
+  }
+  h += "</div>";
+  (m.tool_calls || []).forEach(function(tc) {
+    const fn = tc.function || {};
+    h += '<div style="margin:4px 0;font-size:10px;color:#fbbf24">→ 调用 ' +
+         _ctxEsc(fn.name) + "(" + _ctxEsc(String(fn.arguments || "").slice(0, 300)) + ")</div>";
+  });
+  return h;
+}
+
+function ctxLoadMore() { ctxFetch(); }
+
+function ctxClose() {
+  document.getElementById("ctx-viewer").style.display = "none";
+  _ctxCur = null;
+}
+
+async function ctxDel(jid) {
+  if (!confirm("删除 " + jid + " 的对话历史？删了就找不回来了。")) return;
+  try {
+    const r = await fetch("/api/contexts/rm", {
+      method: "POST",
+      headers: {"X-Orch-Token": PANEL_TOKEN,
+                "Content-Type": "application/json"},
+      body: JSON.stringify({id: jid})
+    });
+    const d = await r.json();
+    if (!d.ok) { alert("删除失败：" + (d.msg || "未知")); return; }
+    if (_ctxCur === jid) ctxClose();
+    ctxLoad();
+  } catch (e) { alert("请求失败：" + e); }
+}
+
+// 切到上下文页时自动加载
+document.addEventListener("DOMContentLoaded", function() {
+  const b = document.querySelector('.tab[data-tab="contexts"]');
+  if (b) b.addEventListener("click", function() { setTimeout(ctxLoad, 60); });
+});
 </script>
 </body>
 </html>
