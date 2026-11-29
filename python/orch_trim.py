@@ -265,6 +265,91 @@ def trim_context(messages, max_tokens, keep_recent_turns=None):
     return out, report
 
 
+def find_pending_tool_calls(messages):
+    """找「已发出但还没有结果」的 tool_call。
+
+    ★ 为什么需要（SOL 硬要求 ①）：
+      「只在每轮请求模型之前裁剪，且必须在上一轮所有 tool_call 都已执行、
+        tool_result 都已追加之后。有未完成 tool_call 时不裁剪、不发下一轮请求。」
+
+    ★ 为什么单独一个函数（而不是塞进 self_check）：
+      self_check 检查的是「结构完整性」（有没有孤立的 call/result）；
+      这个检查的是「时机对不对」（该不该发下一轮）。
+      两件事，合并会让报错信息混在一起。
+
+    返回：待完成的 tool_call id 列表（空列表 = 可以发下一轮）。
+    """
+    calls = []
+    results = set()
+    for m in (messages or []):
+        for tc in (m.get('tool_calls') or []):
+            cid = tc.get('id')
+            if cid:
+                calls.append(cid)
+        if m.get('role') == 'tool' and m.get('tool_call_id'):
+            results.add(m['tool_call_id'])
+    return [c for c in calls if c not in results]
+
+
+def prepare_send_messages(messages, max_tokens, strict=True):
+    """生成本轮要**发给模型**的 messages（副本，不覆盖原历史）。
+
+    ★ 这是接入主循环的唯一入口。它做三件事：
+      ① 检查有没有未完成的 tool_call（有就**拒绝**，不发下一轮）
+      ② 裁剪到 max_tokens（用 trim_context，成对处理 tool_call/result）
+      ③ self_check 验证裁剪后协议完好
+
+    ★ SOL 硬要求 ②：「不覆盖原历史，每次从完整 messages 生成发送副本。」
+      → 所以这里返回的是新列表，调用方的 messages 不动。
+
+    ★ SOL 硬要求 ④：「裁剪失败要显式失败，不静默发送、不吞异常。」
+      → strict=True 时，任何检查不过都抛 ValueError（调用方必须处理）。
+
+    返回 (send_messages, report)
+    抛出 ValueError 的三种情况：
+      · 有未完成的 tool_call（宁可报错，也不发一个「调用没结果」的请求）
+      · 裁剪后协议坏了（self_check 不过）
+      · 裁剪后还是超过 max_tokens（说明 head 本身就超限）
+    """
+    if not messages:
+        return [], {'empty': True}
+
+    # ① 未完成的 tool_call
+    pending = find_pending_tool_calls(messages)
+    if pending:
+        msg = ('有 %d 个 tool_call 还没拿到结果（%s）—— '
+               '这一轮不该请求模型。先执行工具、追加结果。'
+               % (len(pending), ', '.join(pending[:3])))
+        if strict:
+            raise ValueError(msg)
+        sys.stderr.write('[orch_trim] %s\n' % msg)
+        return list(messages), {'pending_tool_calls': pending, 'skipped': True}
+
+    # ② 裁剪（trim_context 已经在 orch_trim 里）
+    trimmed, rep = trim_context(messages, max_tokens)
+
+    # ③ 协议自检
+    problems = self_check(trimmed)
+    if problems:
+        msg = ('裁剪后协议坏了（%s）—— 拒绝用这份 messages'
+               % '; '.join(problems[:3]))
+        if strict:
+            raise ValueError(msg)
+        sys.stderr.write('[orch_trim] %s\n' % msg)
+        return list(messages), dict(rep, protocol_broken=problems)
+
+    # ④ 裁完还超限 → head 本身太大（trim_context 已经在 report 里标了 note）
+    if rep.get('after_tokens', 0) > max_tokens:
+        msg = ('裁到只剩原始任务还是超限（%d > %d）—— '
+               '要么缩小任务描述，要么换更大的窗口'
+               % (rep['after_tokens'], max_tokens))
+        if strict:
+            raise ValueError(msg)
+        sys.stderr.write('[orch_trim] %s\n' % msg)
+
+    return trimmed, rep
+
+
 def self_check(messages):
     """检查 messages 的协议完整性（裁剪后必须过）。返回问题列表。"""
     problems = []

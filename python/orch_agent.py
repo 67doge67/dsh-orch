@@ -1183,6 +1183,12 @@ def main():
                     help='最少跑多少秒（没到就说 done 也会被推回去继续）；0 = 不限制')
     ap.add_argument('--max-nudges', type=int, default=5,
                     help='最多推回去几次（防止模型一直说 done 导致死循环）')
+    ap.add_argument('--no-trim', action='store_true',
+                    help='不裁剪上下文（默认会裁到 --max-ctx-tokens 以内）。'
+                         '调试或排查「裁完模型忘了前面做了什么」时用。')
+    ap.add_argument('--max-ctx-tokens', type=int, default=110000,
+                    help='每轮发给模型的上下文上限（token）。'
+                         '默认 110000 —— 比常见窗口（128K/200K）留了输出余量。')
     ap.add_argument('--allow', default='python,g++,gcc,node')
     ap.add_argument('--out', default=None, help='把完整记录写到这个 json')
     ap.add_argument('--audit-path', default='',
@@ -1431,9 +1437,45 @@ def main():
                 json.dumps(messages, ensure_ascii=False, indent=1))
         except Exception:
             pass
+        # ★ 2026-11-29（第 1 步：执行上下文裁剪）
+        #
+        #   SOL 的 4 条硬要求：
+        #     ① 只在每轮请求模型之前裁剪，且上一轮所有 tool_call 都已执行完
+        #        → prepare_send_messages 里会检查 find_pending_tool_calls
+        #     ② 不覆盖原历史，每次生成发送副本
+        #        → _send 是新的 list，下面的 messages 不动
+        #     ③ 不指望历史里的文件内容长期有效 → 这条靠提示词（见 trim 的 note）
+        #     ④ 裁剪失败要显式失败 → 下面的 except 会 break，不静默继续
+        #
+        #   ★ 为什么默认开启：实测「派活执行」中位 64.4K、P90 161K，
+        #     而窗口只有 128K/200K —— 不裁就是在赌不会超。
+        _send = messages
+        _trim_rep = None
+        if not getattr(a, 'no_trim', False):
+            try:
+                import orch_trim as _trim
+                _send, _trim_rep = _trim.prepare_send_messages(
+                    messages, getattr(a, 'max_ctx_tokens', 110000))
+                if _trim_rep and _trim_rep.get('dropped_groups'):
+                    print('  ✂ R%-3d 上下文裁剪: %d → %d token（扔了 %d 组）'
+                          % (rd, _trim_rep.get('before_tokens', 0),
+                             _trim_rep.get('after_tokens', 0),
+                             _trim_rep['dropped_groups']))
+            except ValueError as _e_trim:
+                # ★ 显式失败：不静默发未裁剪的上下文，也不吞异常
+                stop_reason = 'ctx_trim_failed'
+                print('  ❌ 第 %d 轮上下文裁剪失败: %s' % (rd, str(_e_trim)[:200]))
+                print('     （不发送未裁剪的上下文 —— 那可能直接超限）')
+                break
+            except Exception as _e_trim2:
+                # 裁剪模块本身有问题 —— 同样不静默
+                stop_reason = 'ctx_trim_error'
+                print('  ❌ 第 %d 轮裁剪模块出错: %s' % (rd, str(_e_trim2)[:200]))
+                break
+
         try:
             # 按预算算出的输出上限传进去（不是固定的 8000）
-            text, tcs, usage = call_llm(provider, model, messages, TOOLS,
+            text, tcs, usage = call_llm(provider, model, _send, TOOLS,
                                         max_tokens=_call_out)
         except Exception as e:
             stop_reason = 'llm_error'
