@@ -634,8 +634,20 @@ def audit_write(kind, payload):
     # 即使后面 --out 没写、磁盘文件被删、进程崩了，父进程也已经收到了。
     try:
         print('[AUDIT] ' + json.dumps(rec, ensure_ascii=False), flush=True)
-    except Exception:
-        pass
+    except Exception as _e_audit:
+        # ★ 2026-11-29（按 SOL 的分级框架，这是 8 处里唯一「该修」的两处之一）：
+        #
+        #   上面那段注释写得很清楚：「这是『交出去就收不回来』的那一份」。
+        #   也就是说：审计记录靠 stdout 传给父进程。
+        #   如果 print 都失败了（管道断了/BrokenPipe/编码错），
+        #   那这条记录**根本没有交出去** —— 而原来纯 pass。
+        #
+        #   ★ 为什么只能写 stderr 而不是重试：stdout 已经不可用，
+        #     这时候能用的通道只剩 stderr 和内存。
+        sys.stderr.write(
+            '[orch_agent] 严重：审计记录写 stdout 失败（%s: %s）。'
+            '这条记录没有交出去。\n'
+            % (type(_e_audit).__name__, str(_e_audit)[:100]))
 
     # ③ 磁盘（副本，可能被模型删改 —— 所以不作为可信来源）
     if not _AUDIT_PATH:
@@ -1002,8 +1014,13 @@ def main():
     try:
         import orch_config as _oc
         _cfg_mode = _oc.context_mode()
-    except Exception:
-        pass
+    except Exception as _e_cfg2:
+        # ★ 2026-11-29（同 SOL 框架）：读配置失败用默认值是对的，
+        #   但**必须说出来** —— 用户改了 contextMode 却因异常没生效，他不会知道。
+        sys.stderr.write(
+            '[orch_agent] 提示：读不到 contextMode（%s: %s），'
+            '用默认 continue。\n'
+            % (type(_e_cfg2).__name__, str(_e_cfg2)[:80]))
     ap.add_argument('--parent-pid', type=int, default=None,
                     help='祖父进程 PID（orch_deliver 的父，通常是 DSH）。'
                          '给了就每轮检查它 —— DSH 被关掉时 agent 会自己停。')
