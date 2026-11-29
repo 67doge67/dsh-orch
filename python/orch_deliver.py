@@ -755,6 +755,66 @@ def backfill_conclusion(job_id, conclusion, mode='sync'):
         return False
 
 
+def run_verify_selfcheck(verify_spec, workdir, timeout=60):
+    """跑 orch_verify_selfcheck.py 检查验收器挡不挡得住坏产物。
+
+    ★ 2026-11-29 加（Astra 的「轻量 self-check」）：
+      verified_pass 只代表「你写的那个命令退出码 0」。
+      如果验收脚本太松（断言太浅、只测 happy path、甚至 sys.exit(0)），
+      它会报 pass，而产物可能是错的。
+      ★ 插件不防这个，也防不了 —— 只有你能验证你自己的尺子。
+      ★ 但这件事可以机械化。
+
+    返回 (ok, summary)。ok=False 表示「验收器可能挡不住」，但**不阻止**继续。
+    """
+    import json as _json
+    import subprocess as _sp
+    here = os.path.dirname(os.path.abspath(__file__))
+    sc = os.path.join(os.path.dirname(here), 'orch_verify_selfcheck.py')
+    if not os.path.exists(sc):
+        return True, '（找不到 orch_verify_selfcheck.py，跳过）'
+    try:
+        r = _sp.run(
+            [sys.executable, sc,
+             '--verify', verify_spec,
+             '--artifact', workdir,     # ★ 必填参数（第一次漏了）
+             '--workdir', workdir,
+             '--timeout', str(timeout),
+             '--json'],
+            capture_output=True, timeout=timeout * 4)
+    except Exception as e:
+        return True, '（自检自己崩了：%s，跳过）' % type(e).__name__
+    out = (r.stdout or b'').decode('utf-8', 'replace')
+    # ★ 2026-11-29 修：自检的输出是「标题 + 结果 + JSON 块」，
+    #   直接 json.loads 会失败（前面有非 JSON 内容）。
+    #   实测格式：
+    #     ============ 验收器自检 ============
+    #       【基线】原样跑一次 → verified_pass
+    #       ✓ empty      验收器变红（正确）
+    #     ============
+    #     { ok: true, results: [...] }
+    #   → 从**最后一个** '{' 开头的行开始截。
+    d = None
+    for _marker in ('\n{', '{\n'):
+        _i = out.rfind(_marker)
+        if _i >= 0:
+            _cand = out[_i + 1:] if _marker == '\n{' else out[_i:]
+            try:
+                d = _json.loads(_cand)
+                break
+            except Exception:
+                continue
+    if d is None:
+        return True, '（自检输出里找不到可解析的 JSON，跳过）'
+    bad = []
+    for item in (d.get('checks') or d.get('results') or []):
+        if isinstance(item, dict) and item.get('ok') is False:
+            bad.append(str(item.get('kind') or item.get('name') or '?'))
+    if bad:
+        return False, '★ 验收器挡不住这些坏版本：%s' % ', '.join(bad[:4])
+    return True, '验收器能挡住坏产物 ✓'
+
+
 def prepare_inherit(job_id, new_task, max_tokens, workdir,
                     use_relevance=True):
     """读旧任务的归档 → 裁到预算 → 写成临时文件，返回路径（给 agent 的 --inherit-messages）。
@@ -986,6 +1046,11 @@ def main():
                          '放了就要接受风险：被测模型可以改它伪造 verified_pass。'
                          '如果放行，跑前跑后的哈希校验仍会执行 —— '
                          '真被改了会判 unverified，但那时任务已经跑了。')
+    # ★ 2026-11-29 加（Astra：「orch_deliver 对新验收脚本做轻量 self-check」）
+    #   ★ 默认关 —— Astra 说「不每轮跑，否则增加主流程复杂度和上下文成本」。
+    #   开启后，在跑任务之前先验一下你的验收器挡不挡得住坏产物。
+    ap.add_argument('--selfcheck', action='store_true',
+                    help='跑任务前先自检验收器挡不挡得住坏产物（默认关）')
     _cfg_mode = 'continue'
     try:
         import orch_config as _oc
@@ -1197,6 +1262,11 @@ def main():
     # ---- 0b. 先检查验收器能不能用 —— 坏的话不跑任务，直接报未验证 ----
     # 为什么放最前面：验收器坏了换模型也没用，跑任务纯浪费。
     verify_ok, verify_why = preflight_verify(a.verify)
+
+    # ★ 2026-11-29 加（Astra：「orch_deliver 对新验收脚本做轻量 self-check」）
+    #   ★ 默认关（--selfcheck），不每轮跑 —— 否则增加主流程复杂度。
+    #   开了就在跑任务之前先验一下：你的验收器挡不挡得住坏产物？
+    #   ★ 自检失败**不阻止**继续 —— 它的作用是提醒，不是拦截。
     if not verify_ok:
         report = {
             'schema_version': 1,
@@ -1479,6 +1549,20 @@ def main():
         print('-' * 66)
         icon = {'verified_pass': '✓', 'verified_fail': '✗', 'unverified': '?'}
         print('  最终：%s %s' % (icon.get(final_status, '?'), final_status))
+
+        # ★ 2026-11-29 修正位置：自检放在「任务成功后」，不是之前。
+        #   原因：selfcheck 自己会先跑一次基线「原样应该 verified_pass」。
+        #   任务还没跑时产物是坏的，基线不过，自检会直接放弃（实测过）。
+        #   ★ 但现在它有价值了：它说 pass 了，再验一下这个 pass 可不可信。
+        if getattr(a, 'selfcheck', False) and final_status == 'verified_pass':
+            print()
+            print('  [selfcheck] 它说 verified_pass 了 —— 再验一下这个 pass 可不可信...')
+            _sc_ok, _sc_msg = run_verify_selfcheck(
+                a.verify, workdir, timeout=60)
+            print('  [selfcheck] %s' % _sc_msg)
+            if not _sc_ok:
+                print('  [selfcheck] ★ 不是错误，是提醒：'
+                      '那种情况下 verified_pass 不可信 —— 尺子太松。')
         if escalated:
             print('  （升级过：%s → %s）' % (a.model, a.fallback_model))
         if final_status == 'unverified':

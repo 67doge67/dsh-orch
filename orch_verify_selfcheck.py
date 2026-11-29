@@ -103,24 +103,54 @@ def _run_verify(spec, workdir, timeout):
 def _pick_target(artifact):
     """产物可能是文件，也可能是目录 —— 返回一个可改写的文件路径。
 
-    目录的情况：拿目录里第一个**文本文件**当靶子。
+    目录的情况：拿目录里一个**源码文件**当靶子。
     （只测一个文件不等于测全目录，但比不测强，而且不会破坏一堆东西）
+
+    ★ 2026-11-29 修（实测出来的 bug）：
+      原来按 `sorted(files)` 拿第一个「能当文本读」的文件。
+      但 orch_deliver 跑完会在 workdir 里写
+        .deliver_report_deepseek_deepseek-chat_xxx.json
+      因为 '.' < 'c' 排在 calc.py 前面 → 它改的是那个 JSON 报告，
+      不是真正的产物 → 三种突变全部「仍绿」→ 误判「你的尺子挡不住」。
+
+      现在：
+        ① 跳过以 '.' 开头的隐藏文件（报告、缓存、git 相关）
+        ② **优先**源码文件（.py/.js/.ts/... ），而不是任意文本
+        ③ 没源码才退回「第一个非隐藏文本文件」
     """
     if os.path.isfile(artifact):
         return artifact
     if not os.path.isdir(artifact):
         return None
+
+    SRC_EXT = ('.py', '.js', '.mjs', '.ts', '.tsx', '.jsx', '.go',
+               '.rs', '.java', '.c', '.h', '.cpp', '.hpp', '.cs',
+               '.rb', '.php', '.sh', '.ps1', '.sql', '.lua', '.kt')
+
+    cand_src = []
+    cand_any = []
     for root, dirs, files in os.walk(artifact):
         dirs[:] = [d for d in dirs if d not in ('.git', '__pycache__',
-                                                'node_modules')]
+                                                'node_modules', '.orch-audit')]
         for f in sorted(files):
+            # ① 跳过隐藏文件
+            if f.startswith('.'):
+                continue
             p = os.path.join(root, f)
             try:
-                # 只要「能当文本读」的
                 io.open(p, encoding='utf-8', errors='ignore').read(4096)
-                return p
             except Exception:
                 continue
+            # ② 源码优先
+            if f.lower().endswith(SRC_EXT):
+                cand_src.append(p)
+            else:
+                cand_any.append(p)
+
+    if cand_src:
+        return sorted(cand_src)[0]
+    if cand_any:
+        return sorted(cand_any)[0]
     return None
 
 
