@@ -670,9 +670,26 @@ def check_inline_code(cmd):
             return False, 'python -m %s（起服务或调试器，容易忘记关）' % mod
         return True, ''    # 其余全部放行（含未知模块）
 
+    # ★ 2026-11-29 减税（实测依据）：
+    #
+    #   T1（15 行的 calc.py）上跑了 6 轮，其中一轮是这么浪费的：
+    #     R2 改完文件 → R3 `python -c "print(add(-3,4))"` **被拒**
+    #     → R4 被迫写 check_calc.py → R5 才跑验证
+    #   本来 1 轮能做的验证，花了 2 轮。
+    #
+    #   计时分解证实：模型 5.8s（6 次）+ 工具 0.0s + 本地 0.0s
+    #   → 时间全花在「多绕的轮次」上。
+    #
+    #   ★ 这个限制本来就是「让命令可审查」，不是安全边界
+    #     （见本文件 L506-509 自己写的：「这不是安全边界」）。
+    #     短内联一眼能审查，长的才难审查 —— 所以按长度分。
+    _SHORT_INLINE_MAX = 200   # 字符
     for pat, why in _INLINE_COMPILED:
         if pat.match(stripped):
-            return False, why
+            if len(stripped) <= _SHORT_INLINE_MAX:
+                # 短内联 → 放行（但仍有审计日志留痕）
+                return True, ''
+            return False, why + '（超过 %d 字符，请写文件）' % _SHORT_INLINE_MAX
     return True, ''
 
 
@@ -1632,6 +1649,17 @@ def main():
         rounds = 0
         nudges = 0
     stop_reason = 'max_rounds'
+    # ★ 2026-11-29 加（SOL 的第 ② 条：计时分解）
+    #
+    #   SOL：「当前最大的信息缺口是时间花在哪里。」
+    #        「T总 = Σ模型请求 + Σ工具执行 + 本地处理 + 验收」
+    #
+    #   这里只记最粗的两项（模型请求 / 工具执行）。
+    #   本地处理 = T总 - 两项。
+    _llm_time = 0.0
+    _tool_time = 0.0
+    _llm_calls = 0
+    _tool_calls = 0
     _t0_iso = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(t0))
     _save_on = not a.no_state
     # fresh 模式的进度条（每轮一行，不存全文）
@@ -1799,8 +1827,11 @@ def main():
 
         try:
             # 按预算算出的输出上限传进去（不是固定的 8000）
+            _llm_t = time.time()
             text, tcs, usage = call_llm(provider, model, _send, TOOLS,
                                         max_tokens=_call_out)
+            _llm_time += time.time() - _llm_t
+            _llm_calls += 1
         except Exception as e:
             stop_reason = 'llm_error'
             print('  ❌ 第 %d 轮调用失败: %s' % (rd, str(e)[:200]))
@@ -1861,7 +1892,10 @@ def main():
                 _args = {}
                 _result, _is_err = 'arguments 不是合法 JSON: %s' % _args_raw[:200], True
             else:
-                _result, _is_err = exec_tool(tc.get('name'), _args, workdir, allowed)
+                _tool_t = time.time()
+            _result, _is_err = exec_tool(tc.get('name'), _args, workdir, allowed)
+            _tool_time += time.time() - _tool_t
+            _tool_calls += 1
             if _is_err:
                 print('       ✗ %s: %s' % (tc.get('name'),
                                            _result.replace('\n', ' ')[:80]))
@@ -1898,6 +1932,12 @@ def main():
     print()
     print('=' * 66)
     print('  结束: %s   轮数 %d   用时 %.1f 秒' % (stop_reason, rounds, dt))
+    # ★ 2026-11-29 加（SOL 的第 ② 条：计时分解）
+    #   SOL：「当前最大的信息缺口是时间花在哪里。」
+    #   T总 = 模型请求 + 工具执行 + 本地处理
+    _local = max(0.0, dt - _llm_time - _tool_time)
+    print('  分解: 模型 %.1fs（%d 次）+ 工具 %.1fs（%d 次）+ 本地 %.1fs'
+          % (_llm_time, _llm_calls, _tool_time, _tool_calls, _local))
     if _usage:
         print('  花费: %s' % (_tracker.text() if _tracker else ''))
         _det = _tracker.detail() if _tracker else ''

@@ -131,10 +131,20 @@ def run_a0(tid, model='deepseek:deepseek-chat', dry=False):
     #   改成：按 prompt 大小的 2 倍算（输出最多是原文的 2 倍），最少 4000，最多 16000。
     _mt = max(4000, min(16000, len(prompt) * 2 // 3))
     print('    max_tokens=%d（按 prompt %d 字符算）' % (_mt, len(prompt)))
+    # ★ 2026-11-29 修（SOL 指出的第 1 个问题）：
+    #   「改用 stdin、临时文件或直接请求体，不再把大 prompt 塞进命令行。」
+    #
+    #   原来用 --ask prompt，prompt 作为**命令行参数**传 ——
+    #   超 32,767 字符就 FileNotFoundError: [WinError 206]。
+    #   T6 的 prompt 是 418,656 字符，所以 A0 在**模型执行前**就崩了，
+    #   那不是「模型能力不够」，是**传输错误**。
+    #
+    #   对策：用 --stdin（llm_chat.py L285 已支持），prompt 走管道。
     r = subprocess.run(
         [PY, LLM, '--provider', model.split(':')[0],
          '--model', model.split(':')[1] if ':' in model else model,
-         '--ask', prompt, '--max-tokens', str(_mt)],
+         '--stdin', '--max-tokens', str(_mt)],
+        input=prompt.encode('utf-8'),
         capture_output=True, timeout=300,
         env={**{k: v for k, v in os.environ.items()
                 if k not in ('HTTP_PROXY', 'HTTPS_PROXY',

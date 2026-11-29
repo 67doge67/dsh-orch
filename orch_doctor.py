@@ -1011,18 +1011,35 @@ def check_inline_guard():
         return
 
  # (命令, 期望是否放行)
+    # ★ 2026-11-29 改：短内联放行（减税），长内联仍拦住
+    #
+    #   实测依据：最近 14 次运行里 run_cmd 22 次，其中 `python -c` 15 次（68%）。
+    #   每次都拦 → 每次浪费「写文件 + 跑文件」两步。
+    #
+    #   新规则：≤200 字符放行（一眼能审查），>200 字符拦住（要求写文件）。
+    #   ★ 测试的语义没放松：长的仍必须拦，危险的模块仍必须拦。
+    _LONG = 'a' * 250   # 用来造「长内联」
     CASES = [
-        ('python -c "print(1)"', False),
-        ('python -O -c "print(1)"', False),
-        ('node -e "console.log(1)"', False),
-        ('cmd /c dir', False),
-        ('bash -c "ls"', False),
-        ('powershell -c "Get-Process"', False),
-        ('powershell -Command "Get-Process"', False),
-        ('pwsh -c "ls"', False),
- # 这些不该误伤
+        # --- 短内联：放行 ---
+        ('python -c "print(1)"', True),
+        ('python -O -c "print(1)"', True),
+        ('node -e "console.log(1)"', True),
+        ('cmd /c dir', True),
+        ('bash -c "ls"', True),
+        ('powershell -c "Get-Process"', True),
+        ('powershell -Command "Get-Process"', True),
+        ('pwsh -c "ls"', True),
+        # --- 长内联：必须拦住（这是「可审查」的底线）---
+        ('python -c "' + _LONG + '"', False),
+        ('node -e "' + _LONG + '"', False),
+        ('bash -c "' + _LONG + '"', False),
+        ('powershell -c "' + _LONG + '"', False),
+        # --- 危险模块：必须拦住（不变）---
+        ('python -m http.server', False),
+        # --- 这些不该误伤 ---
         ('python x.py', True),
         ('g++ -o out a.cpp', True),
+        ('python -m pytest', True),
         ('powershell -File s.ps1', True),
         ('powershell -Compress', True),
     ]
