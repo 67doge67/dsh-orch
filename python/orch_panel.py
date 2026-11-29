@@ -1632,6 +1632,32 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 ost.cleanup_stale()
                 d = ost._read()
+                # ★ 2026-11-29 加（用户：「每个对话的面板完全独立，
+                #   这样更能知道这个活是在跟谁派的」）：
+                #
+                #   ?session=xxx → 只返回这个会话的任务
+                #   不带 session → 原样返回全部（**完全兼容现有行为**）
+                #
+                #   ★ 为什么要这个：面板是**一个** HTTP 服务（8765），
+                #     它不知道「这次请求是哪个对话发来的」——
+                #     所以只能靠调用方（FAB）把会话 id 拼在 URL 里。
+                try:
+                    from urllib.parse import urlparse as _up, parse_qs as _pq
+                    _q = _pq(_up(self.path).query or '')
+                    _want_sess = (_q.get('session') or [''])[0].strip()
+                except Exception:
+                    _want_sess = ''
+                if _want_sess:
+                    def _match(x):
+                        # 老记录没有 session_id 字段 → 归为「旧任务」，
+                        # 不在任何会话里显示（避免混进每个对话）
+                        return str((x or {}).get('session_id') or '') == _want_sess
+                    _tasks = d.get('tasks') or {}
+                    d['tasks'] = {k: v for k, v in _tasks.items() if _match(v)}
+                    _fin = d.get('finished_recent') or []
+                    d['finished_recent'] = [x for x in _fin if _match(x)]
+                    # 告诉前端「这次是过滤过的」
+                    d['_filtered_by_session'] = _want_sess
                 payload = json.dumps(d, ensure_ascii=False).encode('utf-8')
                 self.send_response(200)
                 self._cors()
