@@ -525,7 +525,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.path.startswith('/api/contexts/make-prompt'):
                 try:
                     import orch_contexts as _oc6
-                    import orch_trim as _trim6
+                    # ★ 注意：messages_to_history_text 在 orch_chat 里，
+                    #   不在 orch_trim 里 —— 我第一版 import 错了，
+                    #   体检抓到了（「orch_trim 的方法都存在」失败）。
+                    import orch_chat as _chat6
                     _jid = str(data.get('id') or '').strip()
                     _ask = str(data.get('ask') or '').strip()
                     if not _jid:
@@ -545,7 +548,7 @@ class Handler(BaseHTTPRequestHandler):
                         _raw = json.loads(io.open(_mp, encoding='utf-8').read())
                         _msgs = _raw.get('messages') or []
                     # 转成「历史事件文本」+ 按相关度挑（复用现成的）
-                    _hist, _rep = _trim6.messages_to_history_text(_msgs)
+                    _hist, _rep = _chat6.messages_to_history_text(_msgs)
                     # 拼成一段可粘贴的话
                     _L = []
                     _L.append('【这是一个「带历史的新要求」—— 请先读历史，再按下面的要求做】')
