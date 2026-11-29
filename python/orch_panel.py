@@ -29,6 +29,10 @@ sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+
+# ★ 2026-11-29（C 方案）：orch_contexts.py 在 PKG 根（HERE 的上一级）
+#   —— 所以还要把上一级也加进来，否则 import orch_contexts 会失败。
+sys.path.insert(0, os.path.dirname(HERE))
 import orch_status as ost  # noqa: E402
 
 try:
@@ -492,6 +496,32 @@ class Handler(BaseHTTPRequestHandler):
                         return
                 self._json({'ok': ok, 'msg': msg})
                 return
+            # ★ 2026-11-29（C 方案）：删除某个上下文归档
+            if self.path.startswith('/api/contexts/rm'):
+                try:
+                    import shutil as _sh
+                    import orch_contexts as _oc3
+                    _jid = str(data.get('id') or '').strip()
+                    if not _jid:
+                        self._json({'ok': False, 'msg': '缺少 id'}, 400)
+                        return
+                    _rows = _oc3.scan()
+                    _hit = [r for r in _rows
+                            if r[1] == _jid or r[1].startswith(_jid)]
+                    if not _hit:
+                        self._json({'ok': False,
+                                    'msg': '找不到 %s' % _jid}, 404)
+                        return
+                    _d = _hit[0][0]
+                    _sh.rmtree(_d)
+                    self._json({'ok': True, 'msg': '已删除 %s' % _jid,
+                                'job_id': _hit[0][1]})
+                except Exception as _e_rm:
+                    # 不静默：删不掉必须让人看见
+                    self._json({'ok': False,
+                                'msg': str(_e_rm)[:200]}, 500)
+                return
+
             if self.path.startswith('/api/status/cancel'):
                 # ★ 2026-11-28 加（用户：「能停」那条）
                 #
@@ -975,6 +1005,67 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 self._json({'ok': False, 'msg': str(e)[:120]}, 500)
             return
+        # ★ 2026-11-29（C 方案）：上下文归档的 API
+        #
+        #   用户的原话：「每一个对话的清理可以在面板那里专门是一个栏。
+        #   可以让用户点进去看，也可以执行清理任务。」
+        #
+        #   复用 orch_contexts 的逻辑，不重写（那边有 12 个场景的测试）。
+        if self.path.startswith('/api/contexts/show'):
+            # 看某一个的完整对话
+            try:
+                import orch_contexts as _oc
+                from urllib.parse import urlparse, parse_qs
+                _q = parse_qs(urlparse(self.path).query)
+                _jid = (_q.get('id') or [''])[0].strip()
+                if not _jid:
+                    self._json({'ok': False, 'msg': '缺少 id'}, 400)
+                    return
+                _rows = _oc.scan()
+                _hit = [r for r in _rows
+                        if r[1] == _jid or r[1].startswith(_jid)]
+                if not _hit:
+                    self._json({'ok': False, 'msg': '找不到 %s' % _jid}, 404)
+                    return
+                _d, _found, _meta, _sz, _age = _hit[0]
+                _mp = os.path.join(_d, 'messages.json')
+                _msgs = []
+                if os.path.exists(_mp):
+                    _raw = json.loads(io.open(_mp, encoding='utf-8').read())
+                    _msgs = _raw.get('messages') or []
+                # ★ 只返回前 200 条 —— 一个任务可能几百条，
+                #   全塞进浏览器会卡。多的用 offset 翻页。
+                _off = int((_q.get('offset') or ['0'])[0] or 0)
+                _page = _msgs[_off:_off + 200]
+                self._json({
+                    'ok': True, 'job_id': _found, 'meta': _meta,
+                    'total': len(_msgs), 'offset': _off,
+                    'messages': _page,
+                })
+            except Exception as _e_ctx:
+                self._json({'ok': False, 'msg': str(_e_ctx)[:200]}, 500)
+            return
+
+        if self.path.startswith('/api/contexts'):
+            # 列所有归档（不带 messages，只有 meta —— 列表页不需要正文）
+            try:
+                import orch_contexts as _oc2
+                _rows = _oc2.scan()
+                _items = []
+                for _d, _jid, _meta, _sz, _age in _rows[:200]:
+                    _it = dict(_meta) if _meta else {}
+                    _it['job_id'] = _jid
+                    _it['size_bytes'] = _sz
+                    _it['age_seconds'] = int(_age)
+                    _items.append(_it)
+                self._json({'ok': True, 'items': _items,
+                            'count': len(_items),
+                            'root': _oc2.contexts_root()})
+            except Exception as _e_cl:
+                self._json({'ok': False, 'items': [],
+                            'msg': str(_e_cl)[:200]}, 500)
+            return
+
         if self.path.startswith('/api/status'):
             try:
                 ost.cleanup_stale()
