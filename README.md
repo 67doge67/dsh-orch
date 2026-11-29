@@ -1,6 +1,6 @@
 # dsh-orch
 
-> **当前版本：v1.0.4**（降低框架税 + 模型外闸门）
+> **当前版本：v1.0.5**（工具输出可逆压缩 + schema 规则修复）
 
 **DSH（DeepSeek Harness）插件 —— 一条流水线，不是一个工具箱。**
 
@@ -484,6 +484,85 @@ python tests/regression_3bugs_test.py   # 4 个 bug 的回归（7 项）
 **藏了哪 4 个：** `tools.enabled` 11 → 7。
 藏着的是 `models` / `route` / `check` / `pipeline` —— 它们是**内部工具**，
 主持人很少直接调（`orch_models` / `orch_route` 是 Python 模块 import，不是工具调用）。
+
+---
+
+---
+
+## 工具输出压缩（v1.0.5）
+
+**用户的原话：**
+> 「谈工具这个只是一部分。更多的优化还是在其他地方。」
+
+**他说得对。今天量出来的：**
+
+| 项 | 实测 |
+|---|---|
+| **模型请求时间占比** | **98.3%** |
+| 工具执行 + 本地处理 | 合计 0.1 秒 |
+| 工具定义（11 个） | 694 token（固定） |
+
+**→ 真正的成本是「每轮都带完整历史」+「轮数」，不是工具定义。**
+
+**工具调用分布（最近 20 次）：`run_cmd` 52 次（35%）、`read_file` 42 次、`write_file` 35 次。**
+
+### 改前（问题在哪）
+
+```python
+if len(out) > MAX_CMD_OUT:
+    out = out[:MAX_CMD_OUT] + '\n…（已截断）'
+```
+
+**→ **只留前 6000 字符。如果失败堆栈在末尾，全丢。****
+
+### 改后：三个函数
+
+| 函数 | 做什么 |
+|---|---|
+| `_merge_repeat_lines(text, min_repeat=3)` | 连续相同行合并：`OK\nOK\n…×50` → `OK   ×50（连续重复，已合并）` |
+| `_is_err_line(line)` | 匹配 `error` / `failed` / `failure` / `traceback` / `assert` / `exception` / `warning` / `denied` / `not found` / `no such file` / 错误 / 失败 / 异常 / 找不到 |
+| `_compress_cmd_output(cmd, out, rc, max_chars=2000, head=12, tail=12)` | 先合并重复行；还超 2000 → 留「头 12 行 + 所有失败行（最多 30）+ 尾 12 行」+ 标 `[跳过 N 行]` |
+
+**审计也改了：记 `out_len_raw`（原始）+ `out_len_sent`（发出的），能对账。**
+
+### 实测（`tests/test_cmd_compress.py`）
+
+| 场景 | 原始 | 压缩 | 省 | 关键信息 |
+|---|---|---|---|---|
+| **pytest 全过**（14 条 PASSED） | 636 | **636** | **0%**（没超阈值，不压） | ✓ |
+| **长输出 + 失败堆栈在末尾** | 6,816 | **794** | **88%** | **Traceback / ValueError / FAILED 全保住** ✓ |
+| **50 个重复 OK** | 149 | **18** | 88% | 合并 `×50` ✓ |
+| **短输出** | 12 | **12** | 0% | 不动 ✓ |
+| **合计** | **7,610** | **1,457** | **80.9%** | **✓** |
+
+### 为什么这个改法安全（SOL 的判断）
+
+**它的原话：**
+> **「做『可逆的机械压缩』，不要做不可逆的语义删减。」**
+
+**它还纠正了我一个错误想法：**
+> **「『全过只留汇总』不是永远安全。」**
+
+**5 种例外：** 某个测试被 skip / 有 warning 但退出码 0 / 测试名本身带信息 / 实际跑的不是预期目录。
+
+**→ 所以压缩只做两件机械事：合并重复行 + 留头尾和失败行。不做「判断哪条重要」。**
+
+### ★ `enum` + `required` 冲突（v1.0.5 修）
+
+**报错：**
+```
+Auto review of tool "orch_route" failed; its body was not executed;
+auto-review: the pending native tool schema is missing or ambiguous
+```
+
+**根因：** DSH **不接受一个参数同时有 `required: true` 和 `enum`**（判 `ambiguous`）。
+
+**修法：** 删 `required: true`，把「必填」写进 description。
+`enum` 本身已经把范围限死了，`required` 是多余的。
+
+**影响：`route.js`（`task`）· `models.js`（`action`）**
+
+**★ 我一开始误判成「DSH 没重启」。重启后工具被藏了，报错消失 —— 但根因还在。**
 
 ---
 
