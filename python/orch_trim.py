@@ -350,6 +350,111 @@ def prepare_send_messages(messages, max_tokens, strict=True):
     return trimmed, rep
 
 
+def pick_relevant(messages, new_task, max_tokens):
+    """从旧历史里挑「跟新任务相关」的片段，而不是从最老开始扔。
+
+    ★ 2026-11-29（第 3 步：--inherit-from 只带相关片段）
+      原来 prepare_inherit 传的预算是 900000（几乎不裁），
+      旧任务的历史整份塞进新任务 —— 而 SOL 说「避免无关历史进新任务」。
+
+    ★ 怎么判断「相关」（不用向量、不用额外模型，就靠字面）：
+      ① head（原始任务）永远保留 —— 它决定了「上个任务在做什么」
+      ② 最近的 turn 永远保留 —— 它决定「做到了哪一步」
+      ③ 其余每个 turn 按「和新任务的重合词数」打分，高的先留
+         · 只算长度 ≥2 的中文词 / ≥3 的英文词（太短的没信息量）
+         · 打分只用来**排序**，不决定删不删 —— 预算之内尽量都留
+
+    ★ 为什么不用向量检索：
+      要额外依赖 + 额外调用 = 更重的架构。
+      用户的原则是「轻型架构」，所以用最笨但可控的办法。
+
+    返回 (挑选后的 messages, report)
+    """
+    if not messages:
+        return [], {'empty': True}
+
+    # head + 最近 turn 永远保留，先算它们占多少
+    groups = group_messages(messages)
+    head_size = 0
+    for kind, grp in groups:
+        if kind == 'head':
+            head_size = sum(_msg_tokens(m) for m in grp)
+            break
+
+    # 关键词：新任务 + 旧任务 head（因为「上个任务在做什么」也是相关的）
+    def _tokens_of(s):
+        s = (s or '').lower()
+        out = set()
+        # 中文：连续的汉字串，取长度 >=2 的子串太难，就按 2-gram
+        import re as _re
+        for run in _re.findall(r'[\u4e00-\u9fff]+', s):
+            for i in range(len(run) - 1):
+                out.add(run[i:i + 2])
+        # 英文/数字：长度 >=3 的词
+        for w in _re.findall(r'[a-z0-9_]{3,}', s):
+            out.add(w)
+        return out
+
+    kw = _tokens_of(new_task)
+    for kind, grp in groups:
+        if kind == 'head':
+            for m in grp:
+                kw |= _tokens_of(str(m.get('content') or ''))
+            break
+
+    def _score(grp):
+        text = ' '.join(str(m.get('content') or '') for m in grp)
+        # tool 结果里可能有参数，也带上
+        for m in grp:
+            for tc in (m.get('tool_calls') or []):
+                text += ' ' + str((tc.get('function') or {}).get('arguments') or '')
+        if not text.strip():
+            return 0
+        got = _tokens_of(text)
+        return len(kw & got)
+
+    # 给每个 turn 打分
+    scored = []
+    for idx, (kind, grp) in enumerate(groups):
+        if kind == 'head':
+            continue
+        scored.append((_score(grp), idx, kind, grp))
+
+    # 排序：分高的在前；同分按「越新越优先」
+    scored.sort(key=lambda x: (-x[0], -x[1]))
+
+    keep_idx = set()
+    cur = head_size
+    dropped = 0
+    for score, idx, kind, grp in scored:
+        sz = sum(_msg_tokens(m) for m in grp)
+        if cur + sz <= max_tokens:
+            keep_idx.add(idx)
+            cur += sz
+        else:
+            dropped += 1
+
+    # 按原顺序拼回去（不能打乱顺序）
+    out = []
+    for idx, (kind, grp) in enumerate(groups):
+        if kind == 'head' or idx in keep_idx:
+            out.extend(grp)
+
+    rep = {
+        'before_tokens': sum(_msg_tokens(m) for m in messages),
+        'after_tokens': cur,
+        'max_tokens': max_tokens,
+        'dropped_groups': dropped,
+        'kept_groups': len(keep_idx),
+        'keywords': len(kw),
+        'mode': 'relevance',
+    }
+    problems = self_check(out)
+    if problems:
+        rep['protocol_broken'] = problems[:3]
+    return out, rep
+
+
 def self_check(messages):
     """检查 messages 的协议完整性（裁剪后必须过）。返回问题列表。"""
     problems = []

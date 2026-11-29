@@ -755,7 +755,8 @@ def backfill_conclusion(job_id, conclusion, mode='sync'):
         return False
 
 
-def prepare_inherit(job_id, new_task, max_tokens, workdir):
+def prepare_inherit(job_id, new_task, max_tokens, workdir,
+                    use_relevance=True):
     """读旧任务的归档 → 裁到预算 → 写成临时文件，返回路径（给 agent 的 --inherit-messages）。
 
     ★ C 方案（用户的判断）：
@@ -789,7 +790,11 @@ def prepare_inherit(job_id, new_task, max_tokens, workdir):
     # ---- 裁剪（C 的核心难点，SOL 的坑②）----
     try:
         import orch_trim as _trim
-        trimmed, rep = _trim.trim_context(old, max_tokens)
+        if use_relevance and hasattr(_trim, 'pick_relevant'):
+            # ★ 第 3 步：按「和新任务的相关度」挑，而不是从最老开始扔
+            trimmed, rep = _trim.pick_relevant(old, new_task, max_tokens)
+        else:
+            trimmed, rep = _trim.trim_context(old, max_tokens)
     except Exception as e:
         return None, ('裁剪模块不可用（%s）—— 直接塞进去可能超限，'
                       '为安全起见拒绝' % str(e)[:120])
@@ -1002,6 +1007,11 @@ def main():
                          '读了就带着那份历史起一个新任务 —— '
                          '模型不用从零重读需求。'
                          '★ 会强制要求新的 --verify（不继承旧验收）。')
+    ap.add_argument('--inherit-max-tokens', type=int, default=60000,
+                    help='继承历史的预算（token）。默认 60000 —— '
+                         '原来的 900000 几乎等于不裁，旧任务整份塞进新任务。')
+    ap.add_argument('--no-relevance', action='store_true',
+                    help='继承时不按相关性挑，改为「从最老开始扔」的老行为。')
     ap.add_argument('--mode', choices=['sync', 'async'], default='sync',
                     help='sync（默认）= 阻塞等到三态结论；'
                          'async = 立刻返回 job_id，后台跑。'
@@ -1040,7 +1050,8 @@ def main():
             return 2
         _inherit_path, _inh_err = prepare_inherit(
             a.inherit_from, a.task or '',
-            getattr(a, 'max_tokens', 0) or 900000, workdir)
+            getattr(a, 'inherit_max_tokens', 0) or 60000, workdir,
+            use_relevance=not getattr(a, 'no_relevance', False))
         if _inh_err:
             print('ERR 继承上下文失败：%s' % _inh_err)
             return 2
