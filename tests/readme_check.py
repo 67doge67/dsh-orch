@@ -350,6 +350,66 @@ def check():
             "修这个检查本身，别让它静默失败")
 
 
+    # =====================================================================
+    # ★ 2026-11-29 加（用户选的方案 B：本地检查，不进 CI）
+    #
+    #   全仓库内部链接检查。今天被这一类坑了 5 次，根因都是同一个：
+    #   **文件在 docs/ 里，却写成 docs/xxx 路径**。
+    #
+    #   例（都是真实发生过的）：
+    #     docs/history.md        [docs/lessons.md](docs/lessons.md)   → 应为 lessons.md
+    #     docs/history.md        [examples/x.md](examples/x.md)       → 应为 ../examples/
+    #     docs/async.md          [docs/scheduling-evidence.md]        → 应为 scheduling-evidence.md
+    #     docs/release-*.md      [docs/CHANGELOG.md](docs/CHANGELOG.md) → 应为 CHANGELOG.md
+    #
+    #   ★ 为什么放本地而不是 GitHub Action：
+    #     符合用户的红线「能机械判定的一律脚本做」。
+    #     改完代码跑一次 orch_doctor.py 立刻知道，不用等 CI、不用配 workflow。
+    #
+    #   ★ 检查什么：
+    #     所有 .md 里的 [文字](相对路径) 链接（跳过 http / mailto / #锚点）。
+    #     按「相对于该 md 所在目录」解析，不存在就算坏。
+    # =====================================================================
+    try:
+        _bad_links = []
+        _n_links = 0
+        for _root, _dirs, _fs in os.walk(PKG):
+            _dirs[:] = [d for d in _dirs
+                        if d not in ('.git', 'node_modules', '__pycache__')]
+            for _f in _fs:
+                if not _f.endswith('.md'):
+                    continue
+                _p = os.path.join(_root, _f)
+                try:
+                    _t = io.open(_p, encoding='utf-8',
+                                 errors='replace').read()
+                except Exception:
+                    continue
+                for _m in re.finditer(
+                        r'\[([^\]]+)\]\(([^)#]+)(?:#[^)]*)?\)', _t):
+                    _link = _m.group(2).strip()
+                    if not _link or _link.startswith(
+                            ('http', 'mailto:', '#')):
+                        continue
+                    _n_links += 1
+                    _target = os.path.normpath(
+                        os.path.join(_root, _link))
+                    if not os.path.exists(_target):
+                        _rel = os.path.relpath(_p, PKG)
+                        _bad_links.append('%s → %s'
+                                          % (_rel, _link))
+        add('Markdown 内部链接都能打开（%d 个）' % _n_links,
+            not _bad_links,
+            '; '.join(_bad_links[:3]) if _bad_links else '全通',
+            '修链接：注意「文件在 docs/ 里时，相对路径不要带 docs/」')
+    except Exception as _e:
+        # ★ 不静默：检查自己崩了要报出来
+        add('Markdown 内部链接都能打开', False,
+            '检查自己崩了：%s: %s' % (type(_e).__name__, str(_e)[:80]),
+            '修这个检查本身，别让它静默失败')
+
+
+
 def main():
     as_json = '--json' in sys.argv
     try:
