@@ -1627,24 +1627,30 @@ async function ctxLoad() {
 // ---- 渲染列表（支持搜索筛选）----
 function ctxRenderList() {
   const box = document.getElementById("ctx-list");
-  const kw = (document.getElementById("ctx-search") || {}).value || "";
+  const kwEl = document.getElementById("ctx-search");
+  const kw = (kwEl && kwEl.value) || "";
   const k = kw.trim().toLowerCase();
   const cntEl = document.getElementById("ctx-count");
+  const all = _ctxItems || [];
 
-  // 筛选：编号 / 模型 / 任务 / 结论 任一包含关键词
-  const items = (_ctxItems || []).filter(function (it) {
+  const items = all.filter(function (it) {
     if (!k) return true;
     return (String(it.job_id || "").toLowerCase().indexOf(k) >= 0) ||
            (String(it.model || "").toLowerCase().indexOf(k) >= 0) ||
            (String(it.task_preview || "").toLowerCase().indexOf(k) >= 0) ||
            (String(it.conclusion || "").toLowerCase().indexOf(k) >= 0);
   });
+
   if (cntEl) {
     cntEl.textContent = k
-      ? ("筛出 " + items.length + " / " + (_ctxItems || []).length)
-      : ("共 " + (_ctxItems || []).length + " 个");
+      ? ("筛出 " + items.length + " / " + all.length)
+      : ("共 " + all.length + " 个");
   }
 
+  // ★ 关键：每次都**整个重写** box.innerHTML（不是 += 追加）
+  //   第一版我在 renderRow 里往外部 h 累加，结果：
+  //     · h 那时还没定义 → undefined
+  //     · 而且每刷一次就追加一次 → 越积越长
   if (!items.length) {
     box.innerHTML = '<div style="color:var(--dim);padding:14px 0">'
       + (k ? "没有匹配「" + _ctxEsc(kw) + "」的任务" : "还没有归档")
@@ -1652,36 +1658,45 @@ function ctxRenderList() {
     return;
   }
 
+  // ★ renderRow 必须**返回字符串**，不能往外部变量累加
   function renderRow(it) {
-      const jid = _ctxEsc(it.job_id);
-      h += '<tr style="border-top:1px solid var(--line)">' +
-        '<td style="padding:6px 4px;font-family:monospace;font-size:11px"' +
-        ' title="点一下复制编号">' +
-        '<span onclick="ctxCopyId(\'' + jid + '\')" ' +
-        'style="cursor:pointer;color:#7aa8f0;border-bottom:1px dashed #4c3f7a">' +
-        jid + '</span></td>' +
-        '<td style="font-size:11px">' + _ctxEsc(it.model || "?") + "</td>" +
-        '<td style="font-size:11px;color:var(--dim)">' + _ctxEsc(it.archived_at || "") + "</td>" +
-        '<td style="font-size:11px">' + _ctxFmt(it.size_bytes) + "</td>" +
-        '<td style="font-size:11px">' + _ctxEsc(it.conclusion || "-") + "</td>" +
-        '<td style="font-size:11px">' + _ctxEsc((it.task_preview || "").slice(0, 40)) + "</td>" +
-        '<td style="text-align:right;white-space:nowrap">' +
-        '<button class="btn" style="padding:2px 8px;font-size:11px" ' +
-        'onclick="ctxOpen(\'' + jid + '\')">看</button> ' +
-        '<button class="btn" style="padding:2px 8px;font-size:11px;color:#f87171" ' +
-        'onclick="ctxDel(\'' + jid + '\')">删除</button></td></tr>';
+    const jid = _ctxEsc(it.job_id);
+    const rows = [
+      '<tr style="border-top:1px solid var(--line)">',
+      '<td style="padding:6px 4px;font-family:monospace;font-size:11px"',
+      ' title="点一下复制编号">',
+      '<span onclick="ctxCopyId(\'' + jid + '\')"',
+      ' style="cursor:pointer;color:#7aa8f0;border-bottom:1px dashed #4c3f7a">',
+      jid, '</span></td>',
+      '<td style="font-size:11px">', _ctxEsc(it.model || '?'), '</td>',
+      '<td style="font-size:11px;color:var(--dim)">',
+      _ctxEsc((it.archived_at || '').replace('T', ' ').slice(5, 16)),
+      '</td>',
+      '<td style="font-size:11px">', _ctxFmt(it.size_bytes), '</td>',
+      '<td style="font-size:11px">', _ctxEsc(it.conclusion || '-'), '</td>',
+      '<td style="font-size:11px">',
+      _ctxEsc((it.task_preview || '').slice(0, 40)), '</td>',
+      '<td style="text-align:right;white-space:nowrap">',
+      '<button class="btn" style="padding:2px 8px;font-size:11px"',
+      ' onclick="ctxOpen(\'' + jid + '\')">看</button> ',
+      '<button class="btn" style="padding:2px 8px;font-size:11px;color:#f87171"',
+      ' onclick="ctxDel(\'' + jid + '\')">删除</button></td>',
+      '</tr>'
+    ];
+    return rows.join('');
   }
 
   let h = '<table style="width:100%;border-collapse:collapse">';
-  h += '<tr style="color:var(--dim);font-size:11px;text-align:left">' +
-       '<th style="padding:6px 4px">编号</th><th>模型</th>' +
-       '<th>时间</th><th>大小</th><th>结论</th><th>任务</th><th></th></tr>';
+  h += '<tr style="color:var(--dim);font-size:11px;text-align:left">'
+     + '<th style="padding:6px 4px">编号</th><th>模型</th>'
+     + '<th>时间</th><th>大小</th><th>结论</th><th>任务</th><th></th></tr>';
   items.forEach(function (it) { h += renderRow(it); });
-  h += "</table>";
+  h += '</table>';
   h += '<div style="color:var(--dim);font-size:11px;margin-top:8px">'
-    + '位置：' + _ctxEsc(_ctxRoot) + '</div>';
+     + '位置：' + _ctxEsc(_ctxRoot) + '</div>';
   box.innerHTML = h;
 }
+
 
 // ---- 复制编号（剪贴板拿不到就弹页内框）----
 function ctxCopyId(jid) {
