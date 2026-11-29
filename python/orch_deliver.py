@@ -627,7 +627,7 @@ def run_async_mode(a):
     workdir = os.path.normpath(os.path.abspath(a.workdir))
     os.makedirs(workdir, exist_ok=True)
     tid = _ost.begin('deliver', a.model, a.task or '', workdir,
-                     mode='async')
+                     mode='async', session_id=getattr(a, 'session_id', '') or '')
     _ost.set_state(tid, 'queued', note_text='async 已登记，等子进程接管')
 
     # ---- ③ 拼子进程参数 ----
@@ -1037,6 +1037,7 @@ def main():
     ap.add_argument('--allow', default='python,g++,gcc,node',
                     help='允许模型执行的命令前缀')
     ap.add_argument('--out', default='', help='报告写到哪（JSON）')
+    ap.add_argument('--session-id', default='', help='会话 id（写进状态文件，用于按会话过滤）')
     ap.add_argument('--json', action='store_true', help='stdout 只输出 JSON')
     ap.add_argument('--force-real-repo', action='store_true',
                     help='允许在看起来是真项目（有 .git/package.json 等）的目录里跑。'

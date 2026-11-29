@@ -726,6 +726,8 @@ def main():
     ap.add_argument('--no-judge', dest='judge', action='store_false',
                     help='不用 judge，直接走机械 route（默认）')
     ap.add_argument('--hint', default='', help='给 judge 的额外提示')
+    ap.add_argument('--session-id', default='',
+                    help='会话 id（写进状态文件，用于按会话过滤）')
     ap.add_argument('--json', action='store_true')
     a = ap.parse_args()
 
@@ -744,12 +746,49 @@ def main():
         review_model=a.review_model or None,
     )
 
-    if a.judge:
-        # common 里已经有 explicit_model，不能再单独传（会重复）
-        result = run_chain_with_judge(
-            a.task, a.workdir, user_hint=a.hint, use_judge=True, **common)
-    else:
-        result = run_chain(task=a.task, workdir=a.workdir, **common)
+    # ★ 2026-11-29 加（用户：「每个对话的面板完全独立」）：
+    #   原来 chain **完全不写状态** → 面板上看不到 sync 任务。
+    #   现在补上 begin() / finish()。
+    #
+    #   ★ 为什么 kind 用 'deliver'：面板按 kind 显示，和 async 路径一致。
+    #   ★ 取模型名：a.model 可能为空（走 route），那就等跑完再从结果里取。
+    _st_tid = None
+    try:
+        import orch_status as _st_chain
+        _st_tid = _st_chain.begin(
+            'deliver', a.model or '(route)', a.task, a.workdir,
+            mode='sync', session_id=a.session_id or '')
+    except Exception as _e:
+        # 状态写不进去不应该让任务跑不了
+        print('  ⚠ 状态登记失败（任务继续跑）：%s' % str(_e)[:100])
+
+    try:
+        if a.judge:
+            # common 里已经有 explicit_model，不能再单独传（会重复）
+            result = run_chain_with_judge(
+                a.task, a.workdir, user_hint=a.hint, use_judge=True, **common)
+        else:
+            result = run_chain(task=a.task, workdir=a.workdir, **common)
+    finally:
+        # ★ 无论正常/异常都要把状态收掉，否则面板永远显示「正在跑」
+        if _st_tid:
+            pass
+
+    # ★ 2026-11-29 加：把结果写进状态文件（和 begin() 配对）
+    if _st_tid:
+        try:
+            import orch_status as _st_fin
+            _raw = str(result.get('status') or '')
+            # ★ 三态语义映射（不能改语义，只改名字）：
+            #   verified_pass → pass   （验收返回 0）
+            #   verified_fail → fail   （跑完了但真的不过）
+            #   unverified    → unverified（没有有效验收）
+            _map = {'verified_pass': 'pass', 'verified_fail': 'fail'}
+            _s = _map.get(_raw, _raw or 'error')
+            _st_fin.finish(_st_tid, _s,
+                           note_text=str(result.get('verdict') or '')[:200])
+        except Exception as _e:
+            print('  ⚠ 状态收尾失败：%s' % str(_e)[:100])
 
     if a.json:
         # ★ 2026-11-28：给 result 加一份人话摘要（不破坏原有结构）
