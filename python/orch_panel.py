@@ -1319,7 +1319,21 @@ class Handler(BaseHTTPRequestHandler):
         # ★ 2026-11-29：任务卡页面（用户要求：「把它变成一个链接」）
         # ★ 2026-11-29：源码改过但没重启 → 拒绝（Astra 说这是最紧迫的）
         #   跳过 /ping 和 /panel-version（否则你连「它是不是旧了」都查不到）
-        if not self.path.startswith(('/ping', '/panel-version')):
+        # ★ 2026-11-29 修（用户反馈「面板只剩一个美化按钮」）：
+        #
+        #   症状：浏览器拿到 503 JSON 而不是页面，看起来像面板坏了。
+        #   根因是「改了源码没重启」，但**闸门拦得太宽**。
+        #
+        #   Astra 说的「拒绝处理请求」应该只管「做事」那类（POST / 改状态的 API）。
+        #   「看页面」被拦，等于医生生病时连自己的病历都看不了。
+        #
+        #   → 页面类放行，API 类仍拦。
+        _is_page = (self.path in ('/', '/index.html')
+                    or self.path.startswith('/request/')
+                    or self.path.startswith('/requests')
+                    or self.path.startswith('/static/'))
+        if (not _is_page
+                and not self.path.startswith(('/ping', '/panel-version'))):
             _st, _bf, _cf = _is_stale()
             if _st:
                 self._json({
