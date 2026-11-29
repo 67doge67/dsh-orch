@@ -712,6 +712,57 @@ def run_async_mode(a):
     return 0
 
 
+def warn_if_real_repo(repo_hits, workdir, force_real_repo, json_mode):
+    """真项目就警告/拒绝。返回 2 = 拒绝，None = 继续。
+
+    ★ 2026-11-29 从 main 提取（优化第 2 步第一刀，630 → 601 行）。
+
+    ★★ 为什么要**传 repo_hits** 而不是自己算 —— 这是第一次提取失败的原因：
+       我第一版把 `repo_hits = looks_like_real_repo(workdir)` 也挪进了函数，
+       结果 main 后面 L1177 还有一句：
+           'real_repo_markers': repo_hits,
+       那是写进报告 JSON 的 → 变量不存在 → **NameError** →
+       端到端从 10/10 掉到 8/10，trace_baseline 的 diff 也立刻报警。
+
+       ★ 教训：**提取一段代码前，必须查「它定义的变量后面还有谁在用」。**
+         用 grep 那个变量名，比肉眼扫可靠。
+
+    ★ 行为完全不变（五个分支）：
+      · 真项目 + 没 force + json   → 打印 JSON + return 2
+      · 真项目 + 没 force + 人看   → 打印框   + return 2
+      · 真项目 + force  + 人看     → 打印警告后继续（None）
+      · 真项目 + force  + json     → 静默继续（None）
+      · 不是真项目                  → 静默继续（None）
+    """
+    if repo_hits and not force_real_repo:
+        warn = (
+            'workdir 看起来是个真项目（发现: %s）。\n'
+            '模型会在里面执行命令、改文件 —— 误删/改坏的代价和一次性目录不同。\n'
+            '建议：把项目复制到临时目录再跑（orch_many 的 base 参数会自动这么做）。\n'
+            '确认要在原地改，加 --force-real-repo。' % ', '.join(repo_hits)
+        )
+        if json_mode:
+            print(json.dumps({
+                'schema_version': 1, 'ok': False, 'status': 'refused',
+                'reason': 'workdir 是真项目，默认不在这里跑',
+                'workdir': workdir, 'repo_markers': repo_hits,
+            }, ensure_ascii=False))
+        else:
+            print('=' * 66)
+            print(' orch_deliver —— 没跑任务就停了')
+            print('=' * 66)
+            for l in warn.split('\n'):
+                print('  ' + l)
+            print('=' * 66)
+        return 2
+    if repo_hits and force_real_repo and not json_mode:
+        print('[警告] 你用了 --force-real-repo，正在真项目里跑：')
+        print('  ' + workdir)
+        print('  发现: %s' % ', '.join(repo_hits))
+        print()
+    return None
+
+
 def main():
     ap = argparse.ArgumentParser(
         description='带验收合同的一次失败升级闭环')
@@ -871,33 +922,12 @@ def main():
                 % (type(_e_tid).__name__, str(_e_tid)[:120]))
 
     # ---- 0. 先查 workdir 是不是真项目（提醒风险）----
+    # ★ 2026-11-29 提取成函数（优化第 2 步第一刀，行为完全不变）
+    #   ★ repo_hits 必须留在 main 里 —— 下面 L1177 的报告 JSON 还要用它
     repo_hits = looks_like_real_repo(workdir)
-    if repo_hits and not a.force_real_repo:
-        warn = (
-            'workdir 看起来是个真项目（发现: %s）。\n'
-            '模型会在里面执行命令、改文件 —— 误删/改坏的代价和一次性目录不同。\n'
-            '建议：把项目复制到临时目录再跑（orch_many 的 base 参数会自动这么做）。\n'
-            '确认要在原地改，加 --force-real-repo。' % ', '.join(repo_hits)
-        )
-        if a.json:
-            print(json.dumps({
-                'schema_version': 1, 'ok': False, 'status': 'refused',
-                'reason': 'workdir 是真项目，默认不在这里跑',
-                'workdir': workdir, 'repo_markers': repo_hits,
-            }, ensure_ascii=False))
-        else:
-            print('=' * 66)
-            print(' orch_deliver —— 没跑任务就停了')
-            print('=' * 66)
-            for l in warn.split('\n'):
-                print('  ' + l)
-            print('=' * 66)
-        return 2
-    elif repo_hits and a.force_real_repo and not a.json:
-        print('[警告] 你用了 --force-real-repo，正在真项目里跑：')
-        print('  ' + workdir)
-        print('  发现: %s' % ', '.join(repo_hits))
-        print()
+    _rw = warn_if_real_repo(repo_hits, workdir, a.force_real_repo, a.json)
+    if _rw is not None:
+        return _rw
 
     # ---- 0a. 先查验收器的隔离性（能不能被被测者篡改）----
     # 默认**硬拒绝**：验收脚本在 workdir 里，被测模型能改它伪造 pass。

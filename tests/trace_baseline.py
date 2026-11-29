@@ -38,7 +38,12 @@ PY = sys.executable
 
 # 这些字段允许有差异（时间戳 / 路径 / token 计数）
 NORMALIZE_KEYS = ('seconds', 'started', 'ended', 'state_at', 'workdir',
-                  'log', 'tokens', 'audit_path_used', 'pid', 'pid_created')
+                  'log', 'tokens', 'audit_path_used', 'pid', 'pid_created',
+                  # ★ 2026-11-29 补：这两个每次都变，第一版漏了
+                  'disk_read_at',    # 读审计文件的时间戳
+                  'report_path',     # 报告文件名里嵌了毫秒
+                  'at',              # notes 里的时间
+                  'total_seconds')
 
 # 假 agent：立刻收工，写一个固定产物。零模型调用、零网络。
 FAKE_AGENT = r'''# -*- coding: utf-8 -*-
@@ -89,13 +94,38 @@ def _mk_check(tmpdir, should_pass=True):
     return p
 
 
+def _norm_str(s):
+    """把字符串里的路径/时间戳换成占位符。
+
+    ★ 2026-11-29：第一版只按 key 名单规范化，结果 verifier_snapshot 的
+    key 是**完整路径**（临时目录每次不同）→ 全被当成「行为变了」，全是误报。
+    所以还要在**值**这一层做替换。
+    """
+    import re as _re
+    s = _re.sub(r'trace-[a-z]+-[a-z0-9]+', '<tmp>', s)
+    s = _re.sub(r'tmp[a-z0-9_]{8,}', '<tmp>', s)
+    s = _re.sub(r'\b1[6-9]\d{11}\b', '<ms>', s)
+    s = _re.sub(r'\b1[6-9]\d{8}\b', '<sec>', s)
+    return s
+
+
 def _norm(obj, key=''):
-    """把允许变的字段替换成占位，便于对比。"""
+    """三层规范化：key 名单 / key 是路径 / 值里嵌路径或时间戳。"""
     if isinstance(obj, dict):
-        return {k: ('<norm>' if k in NORMALIZE_KEYS else _norm(v, k))
-                for k, v in sorted(obj.items())}
+        out = {}
+        for k, v in sorted(obj.items()):
+            if k in NORMALIZE_KEYS:
+                out[k] = '<norm>'
+                continue
+            kk = k
+            if ('\\' in kk or '/' in kk or 'temp' in kk.lower()):
+                kk = _norm_str(kk)
+            out[kk] = _norm(v, k)
+        return out
     if isinstance(obj, list):
         return [_norm(x, key) for x in obj]
+    if isinstance(obj, str):
+        return _norm_str(obj)
     return obj
 
 
