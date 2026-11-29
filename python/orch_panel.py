@@ -513,6 +513,75 @@ class Handler(BaseHTTPRequestHandler):
             #      而是请求侧禁用、后端也不调度执行。」
             #   → orch_chat.call_chat_llm **不传 --tools-file**（已实测确认
             #     llm_chat.py 不传就不带工具），而且这个文件里没有任何执行器。
+            # ★ 2026-11-29：生成「带历史的任务卡」（给用户粘到主对话里）
+            #
+            #   用户的判断：「点一下那个按钮，它会自动生成一个东西，
+            #   直接把那个东西复制到对话框里面，直接发过去。
+            #   就能让主模型明确的明白需求。」
+            #
+            #   ★ 为什么不做成「自动发到主对话」：DSH 没有「往会话里注入消息」
+            #     的 API（AGENTS.md 也明确禁止注入 —— 实测两次把会话撞崩）。
+            #     所以只能生成文本，让用户粘一下。
+            if self.path.startswith('/api/contexts/make-prompt'):
+                try:
+                    import orch_contexts as _oc6
+                    import orch_trim as _trim6
+                    _jid = str(data.get('id') or '').strip()
+                    _ask = str(data.get('ask') or '').strip()
+                    if not _jid:
+                        self._json({'ok': False, 'msg': '缺少 id'}, 400)
+                        return
+                    _rows = _oc6.scan()
+                    _hit = [r for r in _rows
+                            if r[1] == _jid or r[1].startswith(_jid)]
+                    if not _hit:
+                        self._json({'ok': False,
+                                    'msg': '找不到 %s' % _jid}, 404)
+                        return
+                    _d, _found, _meta, _sz, _age = _hit[0]
+                    _mp = os.path.join(_d, 'messages.json')
+                    _msgs = []
+                    if os.path.exists(_mp):
+                        _raw = json.loads(io.open(_mp, encoding='utf-8').read())
+                        _msgs = _raw.get('messages') or []
+                    # 转成「历史事件文本」+ 按相关度挑（复用现成的）
+                    _hist, _rep = _trim6.messages_to_history_text(_msgs)
+                    # 拼成一段可粘贴的话
+                    _L = []
+                    _L.append('【这是一个「带历史的新要求」—— 请先读历史，再按下面的要求做】')
+                    _L.append('')
+                    _L.append('源任务: %s' % _found)
+                    _L.append('  模型: %s' % (_meta.get('model') or '?'))
+                    _L.append('  任务: %s' % (_meta.get('task_preview') or '?'))
+                    _L.append('  工作目录: %s' % (_meta.get('workdir') or '?'))
+                    _L.append('  结论: %s' % (_meta.get('conclusion') or '?'))
+                    _L.append('  轮数: %s' % (_meta.get('rounds') or '?'))
+                    _L.append('')
+                    _L.append('=== 那个任务的历史（只读背景，不是待办）===')
+                    _L.append(_hist)
+                    _L.append('=== 历史结束 ===')
+                    _L.append('')
+                    _L.append('【我这次的要求】')
+                    _L.append(_ask if _ask else '（这里填你要它做什么）')
+                    _text = chr(10).join(_L)
+                    # 也写一份到文件（万一剪贴板失败，能从这里取）
+                    _out = os.path.join(
+                        os.environ.get('DSH_HOME') or
+                        os.path.join(os.path.expanduser('~'), '.dsh'),
+                        'last-request.md')
+                    try:
+                        io.open(_out, 'w', encoding='utf-8').write(_text)
+                    except Exception:
+                        _out = None
+                    self._json({'ok': True, 'text': _text,
+                                'saved_path': _out,
+                                'history_chars': _rep.get('total_chars'),
+                                'messages': len(_msgs)})
+                except Exception as _e_mp:
+                    self._json({'ok': False,
+                                'msg': '生成失败：%s' % str(_e_mp)[:200]}, 500)
+                return
+
             if self.path.startswith('/api/contexts/chat'):
                 try:
                     import orch_chat as _ch

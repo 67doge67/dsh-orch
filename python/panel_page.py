@@ -193,6 +193,12 @@ PAGE = r'''<!DOCTYPE html>
       <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
         <b style="font-size:13px" id="ctx-title">—</b>
         <span style="flex:1"></span>
+        <button class="btn" onclick="ctxContinue()"
+                style="background:#1e3a2e;border-color:#2f6b4f">
+          在这基础上继续做（派 agent）</button>
+        <button class="btn" onclick="ctxAskMain()"
+                style="background:#2a2140;border-color:#4c3f7a">
+          问主模型（生成可粘贴的话）</button>
         <button class="btn" onclick="ctxClose()">关闭</button>
         <button class="btn" id="ctx-more" style="display:none"
                 onclick="ctxLoadMore()">载入更多</button>
@@ -1662,6 +1668,60 @@ async function ctxChatSend() {
     hint.innerHTML = '<span style="color:#f87171">请求失败：' +
       _ctxEsc(String(e)) + "</span>";
   }
+}
+
+async function ctxAskMain() {
+  if (!_ctxCur) { alert('先点开一个任务'); return; }
+  const ask = prompt(
+    '你要让它做什么？（会跟历史一起生成一段话，你粘到主对话里就行）',
+    '');
+  if (ask === null) return;   // 用户按了取消
+  try {
+    const r = await fetch('/api/contexts/make-prompt', {
+      method: 'POST',
+      headers: {'X-Orch-Token': PANEL_TOKEN, 'Content-Type': 'application/json'},
+      body: JSON.stringify({id: _ctxCur, ask: ask || ''})
+    });
+    const d = await r.json();
+    if (!d.ok) { alert('生成失败：' + (d.msg || '未知')); return; }
+
+    // 复制到剪贴板：先试标准 API，失败退回 execCommand
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(d.text);
+      copied = true;
+    } catch (e1) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = d.text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        copied = true;
+      } catch (e2) { copied = false; }
+    }
+
+    if (copied) {
+      alert('✓ 已复制（' + (d.history_chars || 0) + ' 字符历史，来自 '
+            + (d.messages || 0) + ' 条消息）\n\n'
+            + '去主对话里 Ctrl+V 粘上、直接发。\n\n'
+            + (d.saved_path ? '也存了一份：' + d.saved_path : ''));
+    } else {
+      const w = window.open('', '_blank');
+      if (w) {
+        w.document.write('<pre style="white-space:pre-wrap;font-size:12px">'
+          + d.text.replace(/[&<>]/g, function (c) {
+              return {'&': '&amp;', '<': '&lt;', '>': '&gt;'}[c];
+            }) + '</pre>');
+        w.document.title = '任务卡（手动复制）';
+      } else {
+        alert('复制失败，也开不了新窗口。文件在：' + d.saved_path);
+      }
+    }
+  } catch (e) { alert('请求失败：' + e); }
 }
 
 async function ctxContinue() {
