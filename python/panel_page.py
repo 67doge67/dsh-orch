@@ -120,6 +120,7 @@ PAGE = r'''<!DOCTYPE html>
 </style>
 </head>
 <body>
+<div id="panel-ver" style="position:fixed;right:8px;bottom:4px;font:10px/1.2 monospace;color:#3a3355;z-index:999999;pointer-events:none">v2026-11-29-1205</div>
 <div class="wrap">
   <h1><span id="livedot" class="dot live"></span>编排面板<span style="font-size:11px;color:#3a4152;font-weight:400;margin-left:10px" title="页面版本标记 —— 看不到「停止」按钮时，对比这个号就知道是不是浏览器缓存了旧页面">v2026-11-29-0100（停止+超时提示版）</span></h1>
 
