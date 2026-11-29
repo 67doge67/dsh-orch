@@ -101,6 +101,21 @@ TOOLS = [
 ]
 
 MAX_READ = 24000       # 单次 read_file 最多返回多少字符
+
+# ★ 2026-11-29（SOL 的核心建议）：
+#   「内容在第一次读取时就少进上下文，而不是完整进入以后再付费判断怎么删。」
+#   所以 read_file 默认只读这么多行，不再默认读全文。
+DEFAULT_READ_LINES = 400
+
+
+def _未返回说明(total, off, shown_end):
+    """拼出「未返回哪几段」（SOL：「不要偷偷截断」）。"""
+    parts = []
+    if off > 0:
+        parts.append('第 1-%d 行' % off)
+    if shown_end < total:
+        parts.append('第 %d-%d 行' % (shown_end + 1, total))
+    return '、'.join(parts) if parts else '（无）'
 MAX_CMD_OUT = 6000     # run_cmd 输出最多返回多少字符
 
 
@@ -696,6 +711,8 @@ def exec_tool(name, args, workdir, allowed_cmds):
     try:
         if name == 'read_file':
             return _tool_read_file(args, workdir)
+        if name == 'grep':
+            return _tool_grep(args, workdir)
         if name == 'write_file':
             return _tool_write_file(args, workdir)
         if name == 'list_dir':
@@ -712,24 +729,157 @@ def exec_tool(name, args, workdir, allowed_cmds):
 
 
 def _tool_read_file(args, workdir):
-    """orch_agent 的一个工具分支（2026-11-28 从 exec_tool 抽出来）"""
+    """读文件的一段。
+
+    ★ 2026-11-29 改（SOL 的核心建议）：
+      「内容在第一次读取时就少进上下文，而不是完整进入以后再付费判断怎么删。」
+
+      原来的问题是 `lim = int(args.get('limit') or len(lines))` ——
+      **默认读全文**。一个 500 行的文件，一次就读 500 行进上下文。
+
+      现在默认只读 DEFAULT_READ_LINES 行。要看更多就传 limit/offset。
+
+    ★ SOL 第二条硬要求：
+      「不要偷偷截断，也不要把部分内容包装成『全文』。」
+      → 返回值必须明确说：共几行、本次给了哪段、**未返回哪段**、怎么继续读。
+    """
     p = resolve_workdir_path(workdir, args.get('path', ''))
     if not os.path.exists(p):
         return '文件不存在: %s' % args.get('path'), True
     if os.path.isdir(p):
         return '这是一个目录，用 list_dir', True
-    lines = io.open(p, encoding='utf-8', errors='replace').read().split('\n')
-    off = int(args.get('offset') or 1) - 1
-    lim = int(args.get('limit') or len(lines))
-    seg = lines[max(0, off): max(0, off) + lim]
-    text = '\n'.join(seg)
-    if len(text) > MAX_READ:
-        text = text[:MAX_READ] + '\n…（已截断，用 offset/limit 读后续）'
-    total = len(lines)
-    head = '[%s 共 %d 行，本次第 %d-%d 行]\n' % (
-        args.get('path'), total, max(1, off + 1), max(1, off + len(seg)))
-    return head + text, False
 
+    all_lines = io.open(p, encoding='utf-8',
+                        errors='replace').read().split('\n')
+    total = len(all_lines)
+
+    # offset 从 1 起，钳到合法范围
+    try:
+        off = int(args.get('offset') or 1) - 1
+    except (TypeError, ValueError):
+        return 'offset 必须是整数', True
+    off = max(0, min(off, max(0, total - 1)))
+
+    # limit：没给就用默认；给了就钳到合法
+    raw_lim = args.get('limit')
+    # ★ 注意：0 **不是**「用默认」，是无效输入 —— 要明确报错。
+    #   我第一版把 0 和 None 一起当「没给」，结果 limit=0 静默用了默认值，
+    #   模型会以为自己指定了 0 却读到 400 行。
+    if raw_lim is None or raw_lim == '':
+        lim = DEFAULT_READ_LINES
+    else:
+        try:
+            lim = int(raw_lim)
+        except (TypeError, ValueError):
+            return 'limit 必须是整数', True
+        if lim <= 0:
+            return 'limit 必须 > 0（你要读多少行？）', True
+
+    end_idx = min(total, off + lim)
+    seg = all_lines[off:end_idx]
+    text = '\n'.join(seg)
+
+    # 单次字符上限（防超长行）
+    if len(text) > MAX_READ:
+        text = (text[:MAX_READ]
+                + '\n…（这一段超过 %d 字符，已截断；用 offset/limit 细看）'
+                % MAX_READ)
+
+    shown_end = off + len(seg)
+    # 整份都给了 → 明确说是全文；否则明确说未返回哪段
+    if off == 0 and shown_end >= total:
+        head = ('[%s 共 %d 行 —— 以下是**全文**]\n'
+                % (args.get('path'), total))
+    else:
+        head = ('[%s 共 %d 行 · 本次返回第 %d-%d 行 · **未返回**：%s]\n'
+                % (args.get('path'), total, off + 1, shown_end,
+                   _未返回说明(total, off, shown_end)))
+        if shown_end < total:
+            head += ('[继续读：read_file(path="%s", offset=%d, limit=%d)]\n'
+                     % (args.get('path'), shown_end + 1, DEFAULT_READ_LINES))
+        if off > 0:
+            head += ('[看前面：read_file(path="%s", offset=%d, limit=%d)]\n'
+                     % (args.get('path'), max(1, off - DEFAULT_READ_LINES + 1),
+                        DEFAULT_READ_LINES))
+    return head + text, False
+def _tool_grep(args, workdir):
+    """在一个文件或目录里找匹配的行，返回「文件:行号: 内容」。
+
+    ★ 2026-11-29 加（SOL 的建议）：
+      「加 grep(pattern, path) 工具，让模型能精确定位而不是读整个文件。」
+
+    ★ 为什么用普通字符串而不是正则：
+      模型给的正则经常写错（转义、括号），写错了就**什么都找不到**，
+      它还以为「文件里没有」。普通字符串最不容易出错。
+
+    ★ 为什么命中要限 80 条：
+      不然一个常见词（比如「def」）会把整个文件倒出来 ——
+      那就等于又读了一遍全文，白干。
+    """
+    pat = args.get('pattern') or ''
+    if not pat:
+        return 'grep 需要 pattern 参数', True
+    rel = args.get('path') or '.'
+    p = resolve_workdir_path(workdir, rel)
+    if not os.path.exists(p):
+        return '路径不存在: %s' % rel, True
+
+    ign = bool(args.get('ignore_case'))
+    needle = pat.lower() if ign else pat
+
+    hits = []
+    scanned = 0
+    MAX_HITS = 80
+    SKIP_DIRS = {'node_modules', '.git', '__pycache__', '.orch-audit'}
+
+    def _scan_file(fp, shown_name):
+        nonlocal scanned
+        try:
+            with io.open(fp, encoding='utf-8', errors='replace') as fh:
+                for ln, line in enumerate(fh, 1):
+                    scanned += 1
+                    hay = line.lower() if ign else line
+                    if needle in hay:
+                        hits.append('%s:%d: %s'
+                                    % (shown_name, ln,
+                                       line.rstrip()[:200]))
+                        if len(hits) >= MAX_HITS:
+                            return True
+        except Exception:
+            pass
+        return False
+
+    hit_limit = False
+    if os.path.isfile(p):
+        hit_limit = _scan_file(p, rel)
+    else:
+        for root, dirs, files in os.walk(p):
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+            for f in sorted(files):
+                fp = os.path.join(root, f)
+                try:
+                    if os.path.getsize(fp) > 2_000_000:
+                        continue
+                except OSError:
+                    continue
+                shown = os.path.relpath(fp, p)
+                if _scan_file(fp, shown):
+                    hit_limit = True
+                    break
+            if hit_limit:
+                break
+
+    if not hits:
+        return ('没找到 %r（扫了 %d 行）—— '
+                '检查一下大小写，或者用更短的片段' % (pat, scanned)), False
+
+    out = ['找到 %d 处（扫了 %d 行）' % (len(hits), scanned), '']
+    out.extend(hits)
+    if hit_limit:
+        out.append('')
+        out.append('…（命中太多，只列了前 %d 条 —— 用更精确的 pattern）'
+                   % MAX_HITS)
+    return '\n'.join(out), False
 
 
 def _tool_write_file(args, workdir):
