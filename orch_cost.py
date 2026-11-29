@@ -1,33 +1,29 @@
 # -*- coding: utf-8 -*-
-"""orch_cost.py —— 把 llm-usage.log 的 token 换成钱
+"""orch_cost.py —— Token 消耗统计（**只看 Token，不看价格**）
 
-★ 用户的需求（第 4 步）：
-  「总体 Token 成本统计 —— 计算真实消耗和费用。」
+★ 用户纠正了我（2026-11-29）：
+  「每个人用的接口不一样，它的价格就不一样，我觉得完全不用填。
+    Token 才是最主要的变化方式。」
 
-★ 外部评审（SOL）指出的限制：
-  「截图没有说明 Token 是输入、输出还是两者合计，也没有给出模型缓存 Token
-    和价格。因此我们现在能比较上下文压力，但还不能直接算出真实费用。」
+  他的理由（我理解为）：
+    · 走代理 vs 官方，同一模型能差 100 倍 → **价格不是客观的**
+    · 填价格表 = 每天维护的负担
+    · Token 是**客观**的，不随价格变
 
-  → 现在 llm-usage.log **有分开了**（in = prompt_tokens，out = completion_tokens），
-    缺的只有**价格**。
+  而且这符合他定的红线：「能机械判定的一律脚本做」。
+    价格会变 → 不是机械的
+    Token 不会变 → 是机械的
 
 ★ 所以这个文件做的是：
-  ① 一张**可编辑**的价格表（~/.dsh/orch-prices.json），用户自己填
-  ② 只算「有价格的」；没价格的明确标「未定价」，**不假装算出来了**
-  ③ 按 role / model 出两张表
-
-价格表格式（每 1M token 的美元价）：
-{
-  "deepseek:deepseek-chat": {"in": 0.14, "out": 0.28},
-  "mfopenai:gpt-6.1-sol":   {"in": 0.03, "out": 0.12},
-  ...
-}
-`provider:model` 或只写 `model` 都能匹配（先精确匹配 provider:model，再退到 model）。
+  ① 按模型 / 按角色出 Token 表（**这是主指标**）
+  ② 看**变化**：哪个角色涨了、涨在输入还是输出
+  ③ 价格是**完全可选**的 —— 填了才算，不填不影响任何东西
 """
 import io
 import json
 import os
 import sys
+from collections import Counter
 
 try:
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
@@ -38,48 +34,17 @@ HOME = os.path.join(os.path.expanduser('~'), '.dsh')
 USAGE = os.path.join(HOME, 'llm-usage.log')
 PRICES = os.path.join(HOME, 'orch-prices.json')
 
-# ★ 已知的单价比（用户 2026-11-24 记下的，走自己的代理渠道）
-#   注意：这是**部分**已知，没列的标「未定价」，不猜。
-DEFAULT_PRICES = {
-    # 走 modelflare 代理的 GPT 系（约为官方价 1.5%）
-    'gpt-6.1-terra': {'in': 0.015, 'out': 0.060},
-    'gpt-6.2-sol': {'in': 0.030, 'out': 0.120},
-    'gpt-6-sol': {'in': 0.030, 'out': 0.120},
-    # DeepSeek 官方（用户渠道）
-    'deepseek-chat': {'in': 0.140, 'out': 0.280},
-    'deepseek-reasoner': {'in': 0.550, 'out': 2.190},
-}
+# 测试残留的假 provider
+_FAKE = ('test', 'sdtest', 'gatetest', 'autotest', 'apie2e',
+         'demochat', 'fake', 'dummy', 'last', 'final')
 
 
-def load_prices():
-    """读价格表。没有就用默认的，并把默认的**写出去**让人能改。"""
-    if os.path.exists(PRICES):
-        try:
-            d = json.loads(io.open(PRICES, encoding='utf-8').read())
-            if isinstance(d, dict):
-                return d
-        except Exception as e:
-            sys.stderr.write('[orch_cost] 价格表解析失败（%s），用默认\n'
-                             % str(e)[:100])
-    # 第一次跑：写一份默认的出来，方便用户改
-    try:
-        io.open(PRICES, 'w', encoding='utf-8', newline='\n').write(
-            json.dumps(DEFAULT_PRICES, ensure_ascii=False, indent=2))
-        sys.stderr.write('[orch_cost] 已生成价格表 %s —— 请按你的实际单价改\n'
-                         % PRICES)
-    except Exception as e:
-        sys.stderr.write('[orch_cost] 写不了价格表（%s）\n' % str(e)[:100])
-    return dict(DEFAULT_PRICES)
-
-
-def price_of(prices, provider, model):
-    """找单价。先 {provider}:{model}，再退到 {model}。找不到返回 None。"""
-    for key in ('%s:%s' % (provider, model), model):
-        if key in prices:
-            p = prices[key]
-            if isinstance(p, dict) and 'in' in p and 'out' in p:
-                return p
-    return None
+def fmt(n):
+    if n >= 1_000_000:
+        return '%.2fM' % (n / 1_000_000)
+    if n >= 1000:
+        return '%.1fK' % (n / 1000)
+    return str(int(n))
 
 
 def load_usage():
@@ -99,139 +64,165 @@ def load_usage():
     return rows
 
 
-def fmt_money(x):
-    if x <= 0:
-        return '$0'
-    if x < 0.01:
-        return '$%.4f' % x
-    if x < 1:
-        return '$%.3f' % x
-    return '$%.2f' % x
+def _is_fake(prov):
+    p = (prov or '').lower()
+    return any(f in p for f in _FAKE)
 
 
-def fmt(n):
-    if n >= 1_000_000:
-        return '%.2fM' % (n / 1_000_000)
-    if n >= 1000:
-        return '%.1fK' % (n / 1000)
-    return str(int(n))
+def load_prices():
+    """价格是**可选**的。没这文件就返回 None，什么也不影响。"""
+    if not os.path.exists(PRICES):
+        return None
+    try:
+        d = json.loads(io.open(PRICES, encoding='utf-8').read())
+        return d if isinstance(d, dict) and d else None
+    except Exception:
+        return None
+
+
+def price_of(prices, provider, model):
+    if not prices:
+        return None
+    for key in ('%s:%s' % (provider, model), model):
+        p = prices.get(key)
+        if isinstance(p, dict) and 'in' in p and 'out' in p:
+            return p
+    return None
 
 
 def main():
     rows = load_usage()
-    prices = load_prices()
-
-    # ★ 过滤掉「测试残留」的假 provider
-    #   （实测：日志里有 sdtest / testalias / gatetest2 / autotest 这些，
-    #    是端到端测试留下的 —— 混进统计表里会让表很难看，还会让「未定价」爆炸）
-    _FAKE = ('test', 'sdtest', 'gatetest', 'autotest', 'apie2e',
-             'demochat', 'fake', 'dummy', 'last', 'final')
-
-    def _is_fake(prov):
-        p = (prov or '').lower()
-        return any(f in p for f in _FAKE)
-
-    # 脏数据：in > 200K 的记录（模型窗口装不下，上游返回有问题）
     dirty = [r for r in rows if int(r.get('in') or 0) > 200_000]
     fake = [r for r in rows if _is_fake(r.get('provider'))]
     clean = [r for r in rows
-             if int(r.get('in') or 0) <= 200_000 and not _is_fake(r.get('provider'))]
+             if int(r.get('in') or 0) <= 200_000
+             and not _is_fake(r.get('provider'))]
 
-    print('=' * 82)
-    print('  Token 成本统计')
-    print('=' * 82)
+    print('=' * 80)
+    print('  Token 消耗统计（主指标 = Token，不是钱）')
+    print('=' * 80)
     print()
-    print('  数据源: %s' % USAGE)
-    print('  价格表: %s' % PRICES)
-    print('  总记录 %d 条 · 有效 %d 条'
-          % (len(rows), len(clean)))
+    print('  记录 %d 条 · 有效 %d 条' % (len(rows), len(clean)))
     if dirty:
-        print('  剔除 %d 条（in>200K，超过模型窗口，上游数据不可信）'
-              % len(dirty))
+        print('  剔除 %d 条（in>200K，超模型窗口，上游数据不可信）' % len(dirty))
     if fake:
-        print('  剔除 %d 条（测试残留的假 provider：%s）'
+        print('  剔除 %d 条（测试残留：%s）'
               % (len(fake), ', '.join(sorted(set(
                   r.get('provider') or '?' for r in fake))[:5])))
     print()
 
-    # ---------- 按模型 ----------
-    agg = {}
-    unpriced = {}
-    for d in clean:
-        prov = d.get('provider') or '?'
-        mdl = d.get('model') or '?'
-        role = d.get('role') or '（未标）'
-        key = (prov, mdl, role)
-        a = agg.setdefault(key, {'calls': 0, 'in': 0, 'out': 0, 'cost': 0.0,
-                                 'priced': False})
-        a['calls'] += 1
-        a['in'] += int(d.get('in') or 0)
-        a['out'] += int(d.get('out') or 0)
-        p = price_of(prices, prov, mdl)
-        if p:
-            a['cost'] += (a_in := int(d.get('in') or 0)) / 1e6 * p['in']
-            a['cost'] += (a_out := int(d.get('out') or 0)) / 1e6 * p['out']
-            a['priced'] = True
-        else:
-            unpriced[(prov, mdl)] = unpriced.get((prov, mdl), 0) + 1
-
-    print('  %-22s %-12s %6s %10s %10s %11s'
-          % ('模型', '角色', '调用', '输入', '输出', '花费'))
-    print('-' * 82)
-    total_cost = 0.0
-    priced_models = 0
-    for (prov, mdl, role), a in sorted(
-            agg.items(), key=lambda x: -x[1]['in']):
-        cost_s = fmt_money(a['cost']) if a['priced'] else '未定价'
-        print('  %-22s %-12s %6d %10s %10s %11s'
-              % ('%s:%s' % (prov, mdl) if len(mdl) < 14 else mdl[:22],
-                 role[:12], a['calls'], fmt(a['in']), fmt(a['out']), cost_s))
-        if a['priced']:
-            total_cost += a['cost']
-            priced_models += 1
-
-    print('-' * 82)
-    print('  合计花费（只算有价格的）: %s' % fmt_money(total_cost))
-    print()
-
-    # ---------- 按角色 ----------
-    print('=' * 82)
-    print('  按角色')
-    print('=' * 82)
-    print()
-    print('  %-14s %6s %12s %12s %14s'
-          % ('角色', '调用', '总输入', '总输出', '花费'))
-    print('-' * 82)
+    # ================= 按角色（主表）=================
     by_role = {}
-    for (prov, mdl, role), a in agg.items():
-        r = by_role.setdefault(role, {'calls': 0, 'in': 0, 'out': 0,
-                                      'cost': 0.0, 'priced_n': 0, 'n': 0})
-        r['calls'] += a['calls']
-        r['in'] += a['in']
-        r['out'] += a['out']
-        r['cost'] += a['cost']
-        r['n'] += 1
-        if a['priced']:
-            r['priced_n'] += 1
-    for role, r in sorted(by_role.items(), key=lambda x: -x[1]['in']):
-        cs = fmt_money(r['cost']) if r['priced_n'] else '未定价'
-        if r['priced_n'] and r['priced_n'] < r['n']:
-            cs += '（部分）'
-        print('  %-14s %6d %12s %12s %14s'
-              % (role[:14], r['calls'], fmt(r['in']), fmt(r['out']), cs))
+    for d in clean:
+        role = d.get('role') or '（未标）'
+        a = by_role.setdefault(role, {'calls': 0, 'ins': [], 'out': 0})
+        a['calls'] += 1
+        a['ins'].append(int(d.get('in') or 0))
+        a['out'] += int(d.get('out') or 0)
 
+    print('=' * 80)
+    print('  按角色（这就是「每个职位的压力」）')
+    print('=' * 80)
     print()
-    if unpriced:
-        print('=' * 82)
-        print('  ⚠ 这些模型没定价（所以上面的「花费」不完整）')
-        print('=' * 82)
+    print('  %-12s %6s %10s %10s %10s %10s'
+          % ('角色', '调用', '中位输入', 'P90', '最大', '总输出'))
+    print('-' * 76)
+    for role, a in sorted(by_role.items(),
+                          key=lambda x: -sorted(x[1]['ins'])[len(x[1]['ins']) // 2]):
+        ins = sorted(a['ins'])
+        n = len(ins)
+        med = ins[n // 2]
+        p90 = ins[int(n * 0.9)] if n > 1 else ins[0]
+        print('  %-12s %6d %10s %10s %10s %10s'
+              % (role[:12], a['calls'], fmt(med), fmt(p90),
+                 fmt(ins[-1]), fmt(a['out'])))
+    print()
+    print('  ★ 中位才是日常压力；最大是偶发峰值。')
+    print('    如果某天「（未标）」那行特别大 —— 说明有调用点没传 role。')
+    print()
+
+    # ================= 按模型（明细）=================
+    by_model = {}
+    for d in clean:
+        key = (d.get('provider') or '?', d.get('model') or '?')
+        a = by_model.setdefault(key, {'calls': 0, 'in_sum': 0, 'out_sum': 0})
+        a['calls'] += 1
+        a['in_sum'] += int(d.get('in') or 0)
+        a['out_sum'] += int(d.get('out') or 0)
+
+    print('=' * 80)
+    print('  按模型（谁吃掉了最多的 Token）')
+    print('=' * 80)
+    print()
+    print('  %-34s %6s %12s %10s'
+          % ('provider:model', '调用', '总输入', '总输出'))
+    print('-' * 76)
+    total_in = 0
+    for (prov, mdl), a in sorted(by_model.items(),
+                                 key=lambda x: -x[1]['in_sum'])[:15]:
+        print('  %-34s %6d %12s %10s'
+              % (('%s:%s' % (prov, mdl))[:34], a['calls'],
+                 fmt(a['in_sum']), fmt(a['out_sum'])))
+        total_in += a['in_sum']
+    print('-' * 76)
+    print('  %-34s %6s %12s' % ('（以上合计）', '', fmt(total_in)))
+    print()
+
+    # ================= 变化：按天 =================
+    print('=' * 80)
+    print('  每天的变化（看哪一天突然涨了）')
+    print('=' * 80)
+    print()
+    by_day = {}
+    for d in clean:
+        day = (d.get('at') or '')[:10]
+        if not day:
+            continue
+        a = by_day.setdefault(day, {'calls': 0, 'in_sum': 0})
+        a['calls'] += 1
+        a['in_sum'] += int(d.get('in') or 0)
+    days = sorted(by_day.items())[-10:]
+    if days:
+        mx = max(a['in_sum'] for _, a in days) or 1
+        for day, a in days:
+            bar = '#' * int(a['in_sum'] / mx * 30)
+            print('  %s  %6d 次  %10s  %s'
+                  % (day, a['calls'], fmt(a['in_sum']), bar))
+    else:
+        print('  （没有日期数据）')
+    print()
+
+    # ================= 价格（可选，完全不影响主表）=================
+    prices = load_prices()
+    print('=' * 80)
+    print('  价格（可选）')
+    print('=' * 80)
+    print()
+    if not prices:
+        print('  没有价格表（%s）—— 这是**正常**的。' % PRICES)
         print()
-        for (prov, mdl), n in sorted(unpriced.items(), key=lambda x: -x[1]):
-            print('  %-40s %d 次调用' % ('%s:%s' % (prov, mdl), n))
+        print('  ★ 用户的原话：「每个人用的接口不一样，它的价格就不一样，')
+        print('    我觉得完全不用填。Token 才是最主要的。」')
         print()
-        print('  → 在 %s 里给它们加价格，再跑一次就能算全：' % PRICES)
-        print('     {"%s": {"in": <每1M输入美元>, "out": <每1M输出美元>}}'
-              % (list(unpriced)[0][1] if unpriced else 'model'))
+        print('  所以这里默认不算钱。要看钱的话，自己建 %s：' % PRICES)
+        print('    {"mfopenai:gpt-6.1-sol": {"in": 0.03, "out": 0.12}}')
+        print('  （每 1M token 的美元价）')
+    else:
+        total_cost = 0.0
+        unpriced = 0
+        for (prov, mdl), a in by_model.items():
+            p = price_of(prices, prov, mdl)
+            if p:
+                total_cost += (a['in_sum'] / 1e6 * p['in']
+                               + a['out_sum'] / 1e6 * p['out'])
+            else:
+                unpriced += a['calls']
+        print('  有价格表，按它算出来：$%.4f' % total_cost)
+        if unpriced:
+            print('  ★ 但有 %d 次调用的模型没定价 —— 所以这个数**不完整**。'
+                  % unpriced)
+            print('    （没定价的照样算 Token，只是不算钱）')
+    print()
     return 0
 
 
