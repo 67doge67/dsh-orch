@@ -1667,6 +1667,26 @@ class Handler(BaseHTTPRequestHandler):
                     d['finished_recent'] = [x for x in _fin if _match(x)]
                     # 告诉前端「这次是过滤过的」
                     d['_filtered_by_session'] = _want_sess
+                # ★ 2026-11-29 加（退路方案）：不带 session 时给出会话汇总，
+                #   页面顶部的下拉靠它渲染。
+                #   ★ 为什么需要：FAB 拿不到当前会话 id（客户端插件没这个权限），
+                #     所以只能让用户自己选。
+                if not _want_sess:
+                    try:
+                        _cnt = {}
+                        for _x in ((d.get('tasks') or {}).values()):
+                            _s = str((_x or {}).get('session_id') or '')
+                            _cnt[_s] = _cnt.get(_s, 0) + 1
+                        for _x in (d.get('finished_recent') or []):
+                            _s = str((_x or {}).get('session_id') or '')
+                            _cnt[_s] = _cnt.get(_s, 0) + 1
+                        d['_sessions'] = [
+                            {'session_id': k or '(未记会话)',
+                             'count': v}
+                            for k, v in sorted(_cnt.items(),
+                                               key=lambda kv: -kv[1])]
+                    except Exception:
+                        d['_sessions'] = []
                 payload = json.dumps(d, ensure_ascii=False).encode('utf-8')
                 self.send_response(200)
                 self._cors()

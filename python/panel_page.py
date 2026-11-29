@@ -120,6 +120,84 @@ PAGE = r'''<!DOCTYPE html>
 </style>
 </head>
 <body>
+
+<!-- ★ 2026-11-29 加（退路方案：FAB 拿不到会话 id，让用户自己选） -->
+<div id="orch-session-picker" style="
+  position:sticky;top:0;z-index:999;background:#12141a;
+  border-bottom:1px solid #262a36;padding:6px 12px;
+  display:flex;align-items:center;gap:8px;font-size:12px">
+  <span style="color:#8b93a5">这个面板看的是：</span>
+  <select id="orch-sess-sel" style="
+    background:#1c1f27;color:#e6e8ee;border:1px solid #333a48;
+    border-radius:6px;padding:3px 8px;font-size:12px;max-width:340px">
+    <option value="">全部会话（不分）</option>
+  </select>
+  <span id="orch-sess-hint" style="color:#6b7280"></span>
+</div>
+<script>
+// ★ 会话选择器（2026-11-29，退路方案）
+//
+// 为什么不自动切换：
+//   FAB 是 DSH 的客户端插件，**拿不到当前会话 id**
+//   （dsh-memento 的 client.js 也一样拿不到）。
+//   所以让用户自己选 —— 这比假装能自动切换要诚实。
+//
+// ★ 如果以后 FAB 能拿到 id，只要在 iframe URL 上加 ?session=xxx，
+//   这里就会自动选中（下面会读 URL 参数）。
+(function () {
+  var SEL = document.getElementById('orch-sess-sel')
+  var HINT = document.getElementById('orch-sess-hint')
+  if (!SEL) return
+
+  function curFromUrl() {
+    try {
+      var q = new URLSearchParams(location.search)
+      return q.get('session') || ''
+    } catch (e) { return '' }
+  }
+
+  function apply(sess) {
+    try {
+      var u = new URL(location.href)
+      if (sess) u.searchParams.set('session', sess)
+      else u.searchParams.delete('session')
+      // 用 replaceState 避免刷新整个页面（保留滚动位置）
+      history.replaceState(null, '', u.toString())
+      location.reload()
+    } catch (e) {
+      location.href = sess ? ('?session=' + encodeURIComponent(sess)) : '?'
+    }
+  }
+
+  SEL.addEventListener('change', function () { apply(SEL.value) })
+
+  // 拉一次汇总填充下拉
+  var tok = (typeof __ORCH_TOKEN__ === 'string') ? __ORCH_TOKEN__ : ''
+  fetch('/api/status', { headers: { 'X-Orch-Token': tok }, cache: 'no-store' })
+    .then(function (r) { return r.json() })
+    .then(function (d) {
+      var list = d._sessions || []
+      var cur = curFromUrl()
+      list.forEach(function (s) {
+        var o = document.createElement('option')
+        o.value = s.session_id === '(未记会话)' ? '' : s.session_id
+        var short = s.session_id === '(未记会话)' ? s.session_id
+                  : s.session_id.replace(/^session-/, '').slice(0, 12)
+        o.textContent = short + '  (' + s.count + ')'
+        if (o.value === cur) o.selected = true
+        SEL.appendChild(o)
+      })
+      if (HINT) {
+        HINT.textContent = cur
+          ? '（只看这个会话）'
+          : '（全部 ' + list.length + ' 个会话混在一起）'
+      }
+    })
+    .catch(function () {
+      if (HINT) HINT.textContent = '（取不到会话列表）'
+    })
+})()
+</script>
 <div id="panel-ver" style="position:fixed;right:8px;bottom:4px;font:10px/1.2 monospace;color:#3a3355;z-index:999999;pointer-events:none">v2026-11-29-1205</div>
 <div class="wrap">
   <h1><span id="livedot" class="dot live"></span>编排面板<span style="font-size:11px;color:#3a4152;font-weight:400;margin-left:10px" title="页面版本标记 —— 看不到「停止」按钮时，对比这个号就知道是不是浏览器缓存了旧页面">v2026-11-29-0100（停止+超时提示版）</span></h1>
