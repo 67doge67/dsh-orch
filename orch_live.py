@@ -449,12 +449,28 @@ try {
         #   （`apply() 能跑通` 那条已经在更前面独立断言过了，
         #     这里只是补一个「数量合理」的检查。）
         _n_default = 3
-        _ok_n = (n == _n_default or n == EXPECTED_TOOLS)
-        add('注册了 %d 个工具（默认 %d / 开全 %d）'
-            % (n, _n_default, EXPECTED_TOOLS),
+        # ★ 2026-11-29 改：不再要求「恰好 3 或恰好 11」。
+        #
+        #   用户要求减少主持人负担 → 把 4 个内部工具藏进配置：
+        #     tools.enabled: 11 → 7（藏了 models / route / check / pipeline）
+        #   这时 n=7 —— 既不是默认 3，也不是开全 11，但**完全合理**。
+        #
+        #   判据改成：1 <= n <= EXPECTED_TOOLS
+        #     · n == 0  → 真失败（apply() 时一个都没注册上）
+        #     · n > 11  → 说明注册多了（源码有问题）
+        #     · 中间任意值 = 配置层决定暴露多少，都算对
+        _ok_n = (1 <= n <= EXPECTED_TOOLS)
+        _hint = ''
+        if n == _n_default:
+            _hint = '（默认 3 个）'
+        elif n == EXPECTED_TOOLS:
+            _hint = '（开全）'
+        elif n < EXPECTED_TOOLS:
+            _hint = '（配置藏了 %d 个内部工具）' % (EXPECTED_TOOLS - n)
+        add('注册了 %d 个工具%s' % (n, _hint),
             _ok_n,
-            ('' if _ok_n else '实际 %d 个 —— 既不是默认 %d 也不是开全 %d'
-             % (n, _n_default, EXPECTED_TOOLS)))
+            ('' if _ok_n else '实际 %d 个 —— 应在 1..%d 之间'
+             % (n, EXPECTED_TOOLS)))
 
         probs = data.get('problems') or []
         if probs:
