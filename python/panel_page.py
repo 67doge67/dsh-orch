@@ -231,6 +231,14 @@ PAGE = r'''<!DOCTYPE html>
       <div id="ctx-prompt-box" style="display:none;margin-top:12px;border-top:1px solid #2a2440;padding-top:10px">
         <div style="font-size:12px;color:#a78bfa;margin-bottom:6px">生成的「带历史的新要求」—— 复制下面这段，粘到主对话里发出去</div>
         <div id="ctx-prompt-info" style="font-size:11px;color:var(--dim);margin-bottom:6px"></div>
+      <div id="ctx-prompt-link" style="display:none;margin-bottom:8px;padding:8px;background:#14101f;border:1px solid #2f6b4f;border-radius:6px;font-size:12px">
+        <div style="color:#9fe8b8;margin-bottom:6px">✅ 已生成 —— 打开这个链接就能复制（不用碰剪贴板）</div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <a id="ctx-prompt-url" href="#" target="_blank" style="color:#7aa8f0;word-break:break-all;flex:1">—</a>
+          <button class="btn" onclick="openPromptLink()" style="background:#1e3a2e;border-color:#2f6b4f">打开</button>
+          <button class="btn" onclick="copyPromptLink()">复制链接</button>
+        </div>
+      </div>
         <textarea id="ctx-prompt-text" readonly
           style="width:100%;height:220px;font:12px/1.5 Consolas,monospace;background:#0d0a14;color:#d7d3e8;border:1px solid #2a2440;border-radius:6px;padding:8px;resize:vertical"></textarea>
         <div style="margin-top:6px">
@@ -1743,6 +1751,32 @@ async function ctxChatSend() {
 // ★ 为什么需要它：按钮点了没反应，但从代码上看一切正常。
 //   用户在 Electron 里不方便开 Console 看报错（还有 allow pasting 限制），
 //   所以把「运行时的真相」摊到页面上，一眼就能看到卡在哪。
+
+// ---- 打开 / 复制任务卡链接 ----
+function openPromptLink() {
+  const a = document.getElementById('ctx-prompt-url');
+  if (a && a.href && a.href !== '#') window.open(a.href, '_blank');
+}
+function copyPromptLink() {
+  const a = document.getElementById('ctx-prompt-url');
+  if (!a) return;
+  const u = a.textContent || a.href;
+  // 剪贴板拿不到就选中让用户 Ctrl+C
+  const ta = document.getElementById('ctx-prompt-text');
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(u).then(
+      function () { alert('链接已复制：\n' + u); },
+      function () { promptFallbackCopy(u); });
+  } else {
+    promptFallbackCopy(u);
+  }
+}
+function promptFallbackCopy(u) {
+  const ta = document.getElementById('ctx-prompt-text');
+  if (ta) { ta.value = u; ta.focus(); ta.select(); }
+  alert('剪贴板不可用 —— 链接已放到下面的文本框，Ctrl+A 全选再 Ctrl+C：\n' + u);
+}
+
 async function ctxSelfCheck() {
   const info = document.getElementById('ctx-prompt-info');
   const box = document.getElementById('ctx-prompt-box');
@@ -1832,6 +1866,16 @@ async function ctxAskMain() {
     const box = document.getElementById('ctx-prompt-box');
     const ta = document.getElementById('ctx-prompt-text');
     const info = document.getElementById('ctx-prompt-info');
+    const linkBox = document.getElementById('ctx-prompt-link');
+    const linkA = document.getElementById('ctx-prompt-url');
+    // ★ 2026-11-29：把链接显示出来（用户的要求：「把它变成一个链接」）
+    //   链接指向 /request/<id>，那个页面自带「全选并复制 / 下载 .md」按钮，
+    //   完全不依赖剪贴板 —— 而且在哪都能开（浏览器、Electron、手机）。
+    if (linkBox && linkA && d.url) {
+      linkA.href = d.url;
+      linkA.textContent = location.origin + d.url;
+      linkBox.style.display = '';
+    }
     if (box && ta) {
       ta.value = d.text;
       box.style.display = '';

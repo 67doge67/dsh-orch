@@ -221,6 +221,83 @@ def _load_or_make_token():
 PANEL_TOKEN = _load_or_make_token()
 
 
+# ============================================================================
+# ★ 2026-11-29：任务卡（「变成一个链接」）
+# ============================================================================
+
+def _requests_dir():
+    """任务卡存放在哪。固定目录，用户能找到。"""
+    home = os.environ.get('DSH_HOME') or os.path.join(
+        os.path.expanduser('~'), '.dsh')
+    d = os.path.join(home, 'orch-requests')
+    try:
+        os.makedirs(d, exist_ok=True)
+    except Exception:
+        pass
+    return d
+
+
+def _ftime(path):
+    """文件的修改时间（人看的格式）。"""
+    try:
+        return time.strftime('%Y-%m-%d %H:%M',
+                             time.localtime(os.path.getmtime(path)))
+    except Exception:
+        return ''
+
+
+def _request_page_html(rid, body):
+    """把任务卡渲染成一个「打开就能复制」的页面。
+
+    为什么不直接交给用户的文本：
+      · Electron 里剪贴板不可用（不是 secure context）
+      · 但**一个普通链接**在哪都能开（浏览器 / Electron / 手机）
+      · 页面里放了已选中的 textarea + 「全选并复制」+「下载 .md」
+    """
+    import html as _h
+    esc = _h.escape(body)
+    return (
+        '<!DOCTYPE html><html lang="zh-CN"><head>'
+        '<meta charset="utf-8"><title>任务卡 ' + _h.escape(rid) + '</title>'
+        '<style>'
+        'body{background:#0d0a14;color:#d7d3e8;'
+        'font:14px/1.6 system-ui,"Microsoft YaHei";margin:0;padding:20px}'
+        'h2{font-size:15px;color:#a78bfa;margin:0 0 4px}'
+        '.hint{font-size:12px;color:#8a85a8;margin-bottom:10px}'
+        'textarea{width:100%;height:62vh;font:12px/1.6 Consolas,monospace;'
+        'background:#14101f;color:#d7d3e8;border:1px solid #2a2440;'
+        'border-radius:6px;padding:10px;box-sizing:border-box}'
+        'button{margin-right:8px;padding:6px 14px;background:#1e3a2e;'
+        'color:#9fe8b8;border:1px solid #2f6b4f;border-radius:6px;'
+        'cursor:pointer;font-size:13px}'
+        'button.gray{background:#1a1726;color:#a8a2c0;border-color:#2a2440}'
+        'a{color:#7aa8f0}'
+        '</style></head><body>'
+        '<h2>任务卡 · ' + _h.escape(rid) + '</h2>'
+        '<div class="hint">复制下面这段，粘到主对话里发出去。'
+        '内容已选中 —— 直接 Ctrl+C 也行。</div>'
+        '<div style="margin-bottom:8px">'
+        '<button onclick="cp()">全选并复制</button>'
+        '<button class="gray" onclick="sl()">只全选</button>'
+        '<button class="gray" onclick="dl()">下载 .md</button>'
+        '<a href="/requests" style="margin-left:12px;font-size:12px">'
+        '← 所有任务卡</a>'
+        '</div>'
+        '<textarea id="ta" readonly>' + esc + '</textarea>'
+        '<script>'
+        'var _t=document.getElementById("ta");'
+        'function sl(){_t.focus();_t.select()}'
+        'function cp(){_t.focus();_t.select();'
+        'try{document.execCommand("copy")}catch(e){}'
+        'alert("已复制（如果没成功，请手动 Ctrl+C）")}'
+        'function dl(){var b=new Blob([_t.value],{type:"text/markdown"});'
+        'var a=document.createElement("a");'
+        'a.href=URL.createObjectURL(b);'
+        'a.download="' + _h.escape(rid) + '.md";a.click()}'
+        'setTimeout(function(){_t.focus();_t.select()},120);'
+        '</script></body></html>')
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass       # 静音
@@ -567,17 +644,29 @@ class Handler(BaseHTTPRequestHandler):
                     _L.append('【我这次的要求】')
                     _L.append(_ask if _ask else '（这里填你要它做什么）')
                     _text = chr(10).join(_L)
-                    # 也写一份到文件（万一剪贴板失败，能从这里取）
-                    _out = os.path.join(
+                    # ★ 2026-11-29：写到**固定目录**并存成可访问的条目
+                    #   用户的要求：「把它变成一个链接，内容生成在一个固定的文件夹里面。」
+                    #   → 存到 ~/.dsh/orch-requests/<id>.md，返回 /request/<id>
+                    _reqdir = os.path.join(
                         os.environ.get('DSH_HOME') or
                         os.path.join(os.path.expanduser('~'), '.dsh'),
-                        'last-request.md')
+                        'orch-requests')
+                    try:
+                        os.makedirs(_reqdir, exist_ok=True)
+                    except Exception:
+                        pass
+                    import time as _tm
+                    _rid = '%s-%s' % (_found, _tm.strftime('%Y%m%d-%H%M%S'))
+                    _out = os.path.join(_reqdir, _rid + '.md')
                     try:
                         io.open(_out, 'w', encoding='utf-8').write(_text)
                     except Exception:
                         _out = None
+                    _url = '/request/%s' % _rid
                     self._json({'ok': True, 'text': _text,
                                 'saved_path': _out,
+                                'url': _url,
+                                'request_id': _rid,
                                 'history_chars': _rep.get('total_chars'),
                                 'messages': len(_msgs)})
                 except Exception as _e_mp:
@@ -1036,7 +1125,107 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             self._json({'ok': False, 'msg': '内部错误: %s' % str(e)[:120]}, 500)
 
+    # =====================================================================
+    # ★ 2026-11-29：任务卡页面（用户要求：「把它变成一个链接」）
+    #
+    #   为什么不在 do_GET 里写一大坨：
+    #     do_GET 已经 200+ 行，再塞 100 行进去没法读。
+    #     而且我第一版就是直接往里塞，缩进错了一级 —— 语法直接坏。
+    #     抽成方法后：do_GET 里只有 4 行判断，逻辑在这里。
+    #
+    #   安全性：文件名只允许 [A-Za-z0-9_-]，**不含路径分隔符**
+    #     → ../../etc/passwd 这种会被挡在字符检查那一步。
+    # =====================================================================
+    def _html_page(self, body, code=200):
+        """发一段 HTML。
+
+        ★ 2026-11-29 补：我之前写 /request 路由时直接调了 self._html_page()，
+          但**这个方法根本不存在** —— 类里只有 _json()。
+          结果：AttributeError → 连接被直接断开 →
+          浏览器看到 ERR_EMPTY_RESPONSE / RemoteDisconnected。
+
+          ★ 这正是「用户点一下才发现」的那一类错：
+            单元测试调 _request_page_html() 是好的（那是模块级函数），
+            但**类方法不存在**这件事只有真发一次请求才暴露。
+
+          写法照抄 do_GET 里发首页那段（L1496-1505），保持一致：
+            send_response → _cors() → Content-Type → 禁缓存 → Content-Length → write
+        """
+        try:
+            data = body.encode('utf-8') if isinstance(body, str) else body
+            self.send_response(code)
+            self._cors()
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Cache-Control',
+                             'no-store, no-cache, must-revalidate')
+            self.send_header('Pragma', 'no-cache')
+            self.send_header('Expires', '0')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            # 浏览器提前断开 —— 正常情况，不当错误
+            pass
+
+    def _serve_request(self):
+        """处理 /request/<id>：把存好的任务卡渲染成一个可复制的页面。"""
+        _rid = self.path[len('/request/'):].split('?')[0]
+        if not _rid or not all(c.isalnum() or c in '-_' for c in _rid):
+            self._html_page('<h3>无效的请求 ID</h3>'
+                            '<p><a href="/requests">看所有任务卡</a></p>')
+            return
+        _rd = _requests_dir()
+        _fp = os.path.join(_rd, _rid + '.md')
+        if not os.path.exists(_fp):
+            self._html_page('<h3>没有这个任务卡</h3>'
+                            '<p>可能已经被删了，或者链接过期。</p>'
+                            '<p><a href="/requests">看所有任务卡</a></p>')
+            return
+        try:
+            _body = io.open(_fp, encoding='utf-8', errors='replace').read()
+        except Exception as _e:
+            self._html_page('<h3>读不了这个文件</h3><pre>%s</pre>'
+                            % str(_e)[:300])
+            return
+        self._html_page(_request_page_html(_rid, _body))
+
+    def _serve_requests(self):
+        """处理 /requests：列出所有任务卡（方便回头找）。"""
+        _rd = _requests_dir()
+        _items = []
+        if os.path.isdir(_rd):
+            _fs = sorted(os.listdir(_rd), reverse=True)[:300]
+            for _f in _fs:
+                if _f.endswith('.md'):
+                    _id = _f[:-3]
+                    try:
+                        _sz = os.path.getsize(os.path.join(_rd, _f))
+                        _tm = _ftime(os.path.join(_rd, _f))
+                    except OSError:
+                        _sz, _tm = 0, ''
+                    _items.append(
+                        '<li><a href="/request/%s">%s</a>'
+                        '  <span style="color:#8a85a8;font-size:11px">'
+                        '%s · %d 字节</span></li>'
+                        % (_id, _id, _tm, _sz))
+        self._html_page(
+            '<h3>任务卡（%d 个）</h3>'
+            '<p style="color:#8a85a8;font-size:12px">'
+            '目录：%s</p>'
+            '<ul>%s</ul><p><a href="/">回面板</a></p>'
+            % (len(_items), _rd,
+               ''.join(_items) or '<li>（还没有任务卡）</li>'))
+
+
     def do_GET(self):
+        # ★ 2026-11-29：任务卡页面（用户要求：「把它变成一个链接」）
+        if self.path.startswith('/request/'):
+            self._serve_request()
+            return
+        if self.path.startswith('/requests'):
+            self._serve_requests()
+            return
+
         # ===================================================================
         # /ping —— 不需要 token 的存活探测（2026-11-28 加）
         #
