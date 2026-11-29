@@ -172,7 +172,9 @@ PAGE = r'''<!DOCTYPE html>
   SEL.addEventListener('change', function () { apply(SEL.value) })
 
   // 拉一次汇总填充下拉
-  var tok = (typeof __ORCH_TOKEN__ === 'string') ? __ORCH_TOKEN__ : ''
+  // ★ 2026-11-29 修：token 是**裸字符串**（含 - 号），
+  //   原来写 typeof __ORCH_TOKEN__ → 替换后变成 typeof JYV-FBMgH... → 语法错。
+  var tok = '__ORCH_TOKEN__'
   fetch('/api/status', { headers: { 'X-Orch-Token': tok }, cache: 'no-store' })
     .then(function (r) { return r.json() })
     .then(function (d) {
