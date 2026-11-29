@@ -251,11 +251,13 @@ python orch_deliver.py --inherit-from <旧job_id> \
 | 位置 | 优化 |
 |---|---|
 | **派活执行（agent 主循环）** | 默认裁到 **110K token**（`--max-ctx-tokens` 可调）。★ 有未完成 `tool_call` 时**拒绝发送**，不裁半个调用 |
-| **评审员** | 产物超过 200K 字符 → 给「文件清单 + 每文件开头」，不给全文。实测 **560KB → 3.4KB（降 99.4%）** |
+| **评审员**（`ARTIFACT_BUDGET`） | 产物超过 200K 字符 → 给「文件清单 + 每文件开头」，不给全文。实测 **560KB → 3.4KB（降 99.4%）** |
 | **历史继承** | `--inherit-from` 按「和新任务的重合词」挑片段，默认预算 60000。实测：相关片段留 5/5，无关留 0/5 |
 | **`read_file`** | 默认只读 400 行，明确声明「未返回哪几段 + 怎么继续读」 |
 | **大工具结果** | 超 6000 字符 → 存快照，上下文里只留 `result_id: r1` 引用块 |
 | **插件自己** | 工具描述压了 **77%**（2,215 → 551 字符）；参数描述压了 **72%** |
+| **并发写状态** | _file_lock() 保护 egin() / set_state() / inish()。实测：有锁 15 轮 0 丢失，没锁丢 8 轮 |
+| **状态写入者** | 每次写都记 _writer（pid + proc_started + prev_pid），task 带 written_by。怀疑被覆盖时调 orch_status.who_wrote() |
 
 **★ 裁剪失败的规则：显式失败，不静默。**
 
@@ -382,12 +384,82 @@ python orch_ui_smoke.py            # 面板的 UI 层（33 项）
 node tests/panel_render_test.mjs   # 面板列表渲染（15 项，不需要浏览器）
 node --test tests/contract.test.mjs  # 工具契约（10 项）
 python tests/e2e_deliver.py        # 端到端交付（10 项）
+node scripts/verify-package.mjs    # 打包检查（8 项：文件齐不齐、exports 对不对）
 ```
 
 **全套 12 个套件都绿才算好。**
 
 **要求 Python 3.11+**（CI 只在 3.11 / 3.12 上验证过）。
 **详细的自检体系**（三层各自验什么）→ [docs/dev.md](docs/dev.md)。
+
+---
+
+## 其他工具（按需用）
+
+### ★ `orch_verify_selfcheck.py` —— 检查「你的验收器挡不挡得住坏产物」
+
+**这是整套东西最重要的一个自检**，因为 `verified_pass` 只代表
+「**你写的那个命令**退出码 0」。如果你的验收脚本太松
+（断言写太浅 / 只测 happy path / 甚至 `sys.exit(0)`），
+它会老老实实报 pass，而产物可能是错的。
+
+**插件不防这个，也防不了** —— 只有你能验证你自己的尺子。**但这件事可以机械化：**
+
+```bash
+python orch_verify_selfcheck.py --artifact D:/work/answer.txt \
+       --verify '["python","D:/checks/v.py","D:/work/answer.txt"]'
+```
+
+**它做五步：**
+1. 备份你的产物
+2. 换成「明确的坏版本」（空 / 错 / 部分 —— 三种各测一轮）
+3. 跑你的验收命令
+4. **期望它变红**
+5. 恢复你的产物
+
+**如果某轮它绿了** → 你的尺子挡不住这种错，**那种情况下 `verified_pass` 不可信**。
+
+**配套：** `tests/mutation.py` 对插件**自己**的测试做同样的事（8 条突变，约 60 秒）。
+
+---
+
+### `orch_history.py` —— 历史对话的导出/对比
+
+```bash
+python orch_history.py <编号>              # 导出成可读 markdown
+python orch_history.py <编号> --stats      # 只看统计（轮数/工具调用/token）
+```
+
+**和 `orch_contexts.py` 的区别：**
+- `orch_contexts.py` 管**归档文件**（list / show / rm / prune / export / size）
+- `orch_history.py` 偏**阅读和对比**（导出、统计）
+
+---
+
+### `orch_publish.py` —— 发布检查（打 tag 前跑）
+
+```bash
+python orch_publish.py --dry        # 只看会做什么
+python orch_publish.py              # 真跑
+```
+
+**检查什么：** 版本号一致 / CHANGELOG 有对应条目 / release notes 存在 /
+测试全绿 / 工作区干净。
+
+**★ 它的价值：** 把「发布前该做的事」从记忆变成检查清单。
+今天重打 tag 三次，如果有这个就不会漏。
+
+---
+
+### `orch_livecheck.py` —— 实时检查的独立入口
+
+```bash
+python orch_livecheck.py            # 单次
+python orch_livecheck.py --watch    # 持续
+```
+
+**和 `orch_live.py` 的关系：** `orch_live.py` 是主入口（能装成常驻服务），
+`orch_livecheck.py` 是**一次性的检查器**（不想装服务时用）。
 
 
 ## License
