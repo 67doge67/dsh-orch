@@ -42,8 +42,18 @@ let PANEL_URL = 'http://127.0.0.1:8765/'
 //   ② 原来探的是 `/api/status`，但它**要 token** → 401 → `r.ok` 是 false
 //      → **探测永远失败**，前端一直显示「面板好像没起来」（真 bug）
 //   现在：探 `/ping`（免 token，只回 {ok,port}），范围放宽到 8765-8800
+// ★ 2026-11-29 改：范围从 8765-8800 收窄到 8765-8776
+//
+//   为什么（用户看到 Console 里 36 条 ERR_CONNECTION_REFUSED）：
+//     orch_panel.py 的端口逻辑是 `range(port, port + 12)` —— 最多 +11
+//     （实测那注释写着：「9 个面板进程同时起来，占 8765-8773」）。
+//     而这里原来扫到 8800，多扫了 24 个**永远不会有人用的端口**，
+//     每次发现都刷一屏红字，用户以为面板挂了。
+//
+//   ★ 对齐原则：**FAB 扫的范围 = 面板可能占的范围**，多一个都别扫。
+//     面板那边如果改了 +12，这边必须同步改 —— 两处写死了同一个假设。
 const PANEL_PORT_FROM = 8765
-const PANEL_PORT_TO = 8800
+const PANEL_PORT_TO = 8776
 const PANEL_PORT_CANDIDATES = (function () {
   const a = []
   for (let p = PANEL_PORT_FROM; p <= PANEL_PORT_TO; p++) a.push(p)
@@ -52,6 +62,16 @@ const PANEL_PORT_CANDIDATES = (function () {
 
 // 支持用户显式指定（比如面板用 --port 9000 起的）：
 //   localStorage 里写 dsh.orch.panel.url = 'http://127.0.0.1:9000/'
+// ★ 2026-11-29：这是「强行对齐」的**唯一可靠方式**。
+//
+//   浏览器的 JS 读不了本地文件，所以 FAB 不可能直接从
+//   ~/.dsh/xxx-port.txt 知道面板在哪。但它**能读 localStorage**。
+//
+//   固定端口只需要在 DSH 界面 Console 里执行一次：
+//     localStorage.setItem('dsh.orch.panel.url', 'http://127.0.0.1:8765/')
+//
+//   之后 discoverPanelUrl 会**先试这个**（L67-75），通了就直接用，
+//   根本不会再扫其他端口 —— 红字消失，连接瞬间成功。
 function userPanelUrl() {
   try {
     const v = window.localStorage.getItem('dsh.orch.panel.url')
