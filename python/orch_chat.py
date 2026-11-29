@@ -298,6 +298,7 @@ def call_chat_llm(provider, model, messages, max_tokens=2000, timeout=120):
 
         argv = [PY, LLM_CHAT, '--provider', provider, '--model', model,
                 '--messages-file', mf,
+                '--role', 'host',
                 # ★★ 这里**故意不传** --tools-file —— 这就是硬隔离
                 '--full-json', '--max-tokens', str(max_tokens),
                 '--timeout', str(timeout)]

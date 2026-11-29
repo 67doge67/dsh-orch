@@ -160,7 +160,7 @@ def _call(provider, model_id, prompt, base=None, timeout=180,
             '--provider', provider, '--model', model_id,
             '--max-tokens', str(max_tokens),
             '--timeout', str(max(60, timeout - 15)),
-            '--ask', prompt]
+            '--ask', prompt, '--role', 'probe']
     if base:
         argv += ['--base', base]
     if key:

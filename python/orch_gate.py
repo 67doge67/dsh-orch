@@ -310,6 +310,7 @@ def call_gatekeeper(artifact_text, purpose, model=None,
         pass
     if 'fable' in (prov + mdl).lower():
         argv += ['--temperature', '1']
+    argv += ['--role', 'gatekeeper']
 
     # 2026-11-28 改：和 orch_env.build_env 统一（原来这是第 9/10/11 份复制）
     # need_path=False —— 这几处只调 llm_chat.py，不需要编译器目录

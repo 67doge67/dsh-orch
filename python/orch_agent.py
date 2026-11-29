@@ -297,6 +297,7 @@ def call_llm(provider, model, messages, tools, max_tokens=8000, timeout=300):
         p = subprocess.run(
             [PY, LLM_CHAT, '--provider', provider, '--model', model,
              '--messages-file', mf, '--tools-file', tf,
+             '--role', 'agent',
              # 自定义模型（界面里加的）需要显式 baseURL
              ] + (['--base', _custom_base_for(provider, model)]
                   if _custom_base_for(provider, model) else []) + [

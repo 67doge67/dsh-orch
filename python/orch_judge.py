@@ -379,7 +379,8 @@ def call_judge_model(task, signals, rule_plan, judge_model, timeout=120):
              '--provider', prov or 'deepseek',
              '--model', mdl or 'deepseek-chat',
              '--ask', prompt,
-             '--max-tokens', '1200'],
+             '--max-tokens', '1200',
+             '--role', 'triage'],
             capture_output=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         return False, None, '判断超时（%ds）' % timeout

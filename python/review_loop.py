@@ -73,7 +73,8 @@ import check_impl as _ci
 
 def call_model(provider, model, prompt, system=None, max_tokens=2500, tag=''):
     args = [PY, LLM_CHAT, '--provider', provider, '--model', model,
-            '--max-tokens', str(max_tokens), '--json']
+            '--max-tokens', str(max_tokens), '--json',
+            '--role', 'gatekeeper']
     if system:
         args += ['--system', system]
     mf = os.path.join(OUT, '_p_%s.json' % (tag or 'tmp'))
