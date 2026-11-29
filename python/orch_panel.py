@@ -497,6 +497,94 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({'ok': ok, 'msg': msg})
                 return
             # ★ 2026-11-29（C 方案）：删除某个上下文归档
+            # ★ 2026-11-29（C 方案）：在这基础上继续做
+            #
+            #   用户的判断：「独立 agent 对话也是有价值的。
+            #   毕竟这样就不用让新一轮零记忆地重新读一遍要求。」
+            #
+            #   ★ 起的是一个**新任务**（新 job_id / 新预算 / 新验收），
+            #     旧历史只是背景。所以这里**必须**拿到新的 verify。
+            if self.path.startswith('/api/contexts/continue'):
+                try:
+                    import subprocess as _sp
+                    _jid = str(data.get('id') or '').strip()
+                    _task = str(data.get('task') or '').strip()
+                    _verify = str(data.get('verify') or '').strip()
+                    _workdir = str(data.get('workdir') or '').strip()
+                    if not _jid:
+                        self._json({'ok': False, 'msg': '缺少 id'}, 400)
+                        return
+                    if not _task:
+                        self._json({'ok': False, 'msg': '缺少新目标'}, 400)
+                        return
+                    # ★ 强制要求新验收（不继承旧任务的 verified_pass）
+                    if not _verify:
+                        self._json({'ok': False,
+                                    'msg': '必须填验收命令 —— '
+                                           '旧任务的 verified_pass 不会继承'}, 400)
+                        return
+                    import orch_contexts as _oc4
+                    _rows = _oc4.scan()
+                    _hit = [r for r in _rows
+                            if r[1] == _jid or r[1].startswith(_jid)]
+                    if not _hit:
+                        self._json({'ok': False,
+                                    'msg': '找不到 %s' % _jid}, 404)
+                        return
+                    _meta = _hit[0][2] or {}
+                    # 工作目录：不给就沿用旧任务的
+                    if not _workdir:
+                        _workdir = _meta.get('workdir') or ''
+                    if not _workdir:
+                        self._json({'ok': False,
+                                    'msg': '缺少工作目录（旧归档里也没记）'}, 400)
+                        return
+                    # 模型：默认沿用旧的
+                    _model = _meta.get('model') or 'deepseek:deepseek-chat'
+                    # 验收命令：如果是字符串，包成 argv JSON 交给 --verify
+                    import json as _j5
+                    _vspec = _verify
+                    if not _vspec.strip().startswith('['):
+                        _vspec = _j5.dumps(_verify.split(), ensure_ascii=False)
+                    _argv = [
+                        sys.executable,
+                        os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                     'orch_deliver.py'),
+                        '--task', _task,
+                        '--workdir', _workdir,
+                        '--model', _model,
+                        '--inherit-from', _jid,
+                        '--verify', _vspec,
+                        '--mode', 'async',
+                    ]
+                    # ★ detached：面板关掉也不影响任务跑完
+                    _flags = 0
+                    if os.name == 'nt':
+                        _flags = 0x00000008 | 0x00000200  # DETACHED | NEW_GROUP
+                    _log_dir = os.path.join(
+                        os.environ.get('DSH_HOME') or
+                        os.path.join(os.path.expanduser('~'), '.dsh'),
+                        'orch-async-logs')
+                    try:
+                        os.makedirs(_log_dir, exist_ok=True)
+                    except Exception:
+                        pass
+                    _proc = _sp.Popen(_argv, stdout=_sp.DEVNULL,
+                                      stderr=_sp.DEVNULL,
+                                      stdin=_sp.DEVNULL,
+                                      creationflags=_flags,
+                                      close_fds=True)
+                    self._json({'ok': True,
+                                'msg': '已起新任务（继承 %s 的历史）' % _jid,
+                                'pid': _proc.pid,
+                                'inherit_from': _jid,
+                                'model': _model,
+                                'workdir': _workdir})
+                except Exception as _e_ct:
+                    self._json({'ok': False,
+                                'msg': '起任务失败：%s' % str(_e_ct)[:200]}, 500)
+                return
+
             if self.path.startswith('/api/contexts/rm'):
                 try:
                     import shutil as _sh

@@ -1591,6 +1591,38 @@ function ctxClose() {
   _ctxCur = null;
 }
 
+async function ctxContinue() {
+  if (!_ctxCur) return;
+  // ★ 弹三个输入：新目标 / 验收命令 / 工作目录
+  //   SOL 的话：「验收结论绑定具体执行，不能继承旧 verified_pass。」
+  const task = prompt(
+    "在这基础上继续做什么？（这是新任务，历史只作背景）\n\n" +
+    "上次的任务：" + _ctxCur);
+  if (!task) return;
+  const verify = prompt(
+    "验收命令（必填 —— 旧任务的 verified_pass 不会继承）\n\n" +
+    "例：python D:/checks/verify.py <workdir>\n" +
+    '或：["python","D:/checks/verify.py","<workdir>"]');
+  if (!verify) { alert("必须填验收命令 —— 新任务要重新验收。"); return; }
+  const wd = prompt("工作目录（留空 = 沿用上次的）", "");
+  try {
+    const r = await fetch("/api/contexts/continue", {
+      method: "POST",
+      headers: {"X-Orch-Token": PANEL_TOKEN,
+                "Content-Type": "application/json"},
+      body: JSON.stringify({id: _ctxCur, task: task,
+                            verify: verify, workdir: wd || ""})
+    });
+    const d = await r.json();
+    if (!d.ok) { alert("起任务失败：" + (d.msg || "未知")); return; }
+    alert("已起新任务（pid " + d.pid + "）\n\n" +
+          "模型：" + d.model + "\n工作目录：" + d.workdir + "\n\n" +
+          "它会在后台跑，进度看「状态」页签。");
+    const sb = document.querySelector('.tab[data-tab="status"]');
+    if (sb) sb.click();
+  } catch (e) { alert("请求失败：" + e); }
+}
+
 async function ctxDel(jid) {
   if (!confirm("删除 " + jid + " 的对话历史？删了就找不回来了。")) return;
   try {
