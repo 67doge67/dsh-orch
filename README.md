@@ -439,7 +439,7 @@ python orch_history.py <编号> --stats      # 只看统计（轮数/工具调�
 ### `orch_publish.py` —— 发布检查（打 tag 前跑）
 
 ```bash
-python orch_publish.py --dry        # 只看会做什么
+python orch_publish.py --dry-run    # 只看会做什么
 python orch_publish.py              # 真跑
 ```
 
@@ -454,8 +454,10 @@ python orch_publish.py              # 真跑
 ### `orch_livecheck.py` —— 实时检查的独立入口
 
 ```bash
-python orch_livecheck.py            # 单次
-python orch_livecheck.py --watch    # 持续
+python orch_livecheck.py                   # 单次
+python orch_livecheck.py --json            # 输出 JSON（给脚本用）
+python orch_livecheck.py --timeout 60      # 单次检查超时秒数
+python orch_livecheck.py --keep 5          # 保留最近几份结果
 ```
 
 **和 `orch_live.py` 的关系：** `orch_live.py` 是主入口（能装成常驻服务），
