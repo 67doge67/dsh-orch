@@ -209,17 +209,7 @@ PAGE = r'''<!DOCTYPE html>
       </div>
       <div id="ctx-meta" style="font-size:11px;color:var(--dim);
            margin-bottom:10px"></div>
-      <div id="ctx-msgs" style="font-size:12px;max-height:60vh;overflow:auto;
-      <div id="ctx-prompt-box" style="display:none;margin-top:12px;border-top:1px solid #2a2440;padding-top:10px">
-        <div style="font-size:12px;color:#a78bfa;margin-bottom:6px">生成的「带历史的新要求」—— 复制下面这段，粘到主对话里发出去</div>
-        <div id="ctx-prompt-info" style="font-size:11px;color:var(--dim);margin-bottom:6px"></div>
-        <textarea id="ctx-prompt-text" readonly
-          style="width:100%;height:220px;font:12px/1.5 Consolas,monospace;background:#0d0a14;color:#d7d3e8;border:1px solid #2a2440;border-radius:6px;padding:8px;resize:vertical"></textarea>
-        <div style="margin-top:6px">
-          <button class="btn" onclick="var t=document.getElementById(&quot;ctx-prompt-text&quot;);t.focus();t.select();try{document.execCommand(&quot;copy&quot;)}catch(e){}">全选并复制</button>
-          <button class="btn" onclick="document.getElementById(&quot;ctx-prompt-box&quot;).style.display=&quot;none&quot;">收起</button>
-        </div>
-      </div>
+      <div id="ctx-msgs" style="font-size:12px;max-height:60vh;overflow:auto;">
            background:#0f1017;border:1px solid var(--line);border-radius:8px;
            padding:10px"></div>
       <div id="ctx-chat" style="margin-top:14px;border-top:1px solid var(--line);padding-top:12px">
@@ -237,6 +227,16 @@ PAGE = r'''<!DOCTYPE html>
           <button class="btn" onclick="ctxChatSend()">发送</button>
         </div>
         <div id="ctx-chat-hint" style="font-size:11px;color:var(--dim);margin-top:6px"></div>
+      </div>
+      <div id="ctx-prompt-box" style="display:none;margin-top:12px;border-top:1px solid #2a2440;padding-top:10px">
+        <div style="font-size:12px;color:#a78bfa;margin-bottom:6px">生成的「带历史的新要求」—— 复制下面这段，粘到主对话里发出去</div>
+        <div id="ctx-prompt-info" style="font-size:11px;color:var(--dim);margin-bottom:6px"></div>
+        <textarea id="ctx-prompt-text" readonly
+          style="width:100%;height:220px;font:12px/1.5 Consolas,monospace;background:#0d0a14;color:#d7d3e8;border:1px solid #2a2440;border-radius:6px;padding:8px;resize:vertical"></textarea>
+        <div style="margin-top:6px">
+          <button class="btn" onclick="var t=document.getElementById(&quot;ctx-prompt-text&quot;);t.focus();t.select();try{document.execCommand(&quot;copy&quot;)}catch(e){}">全选并复制</button>
+          <button class="btn" onclick="document.getElementById(&quot;ctx-prompt-box&quot;).style.display=&quot;none&quot;">收起</button>
+        </div>
       </div>
     </div>
   </div>
@@ -419,6 +419,61 @@ PAGE = r'''<!DOCTYPE html>
   <div class="foot">数据来自 ~/.dsh/orch-status.json / orch-models.json / orch-slots.json / llm-usage.log</div>
 </div>
 <script>
+// ★ 2026-11-29：页内输入框，**替代 window.prompt()**
+//
+//   为什么（SOL 的判断，我实测吻合）：
+//     Electron 标准实现里 window.prompt() **抛异常**：
+//       Error: prompt() is and will not be supported.
+//     而 alert() / confirm() 有支持路径 ——
+//     所以「自检按钮能弹 alert」不能证明 prompt 能用。
+//
+//   症状完全吻合：异常在 try 之前抛出 → async 函数返回 rejected Promise →
+//     onclick 不处理 → 用户看到「完全没有反应」。
+//
+//   ★ 用 <dialog> 而不是自己画浮层：自带模态、焦点限制、Escape 取消。
+//     它是**页面元素**，不是被禁的那个 window.prompt()。
+//
+//   ★ 无条件替换，不探测：typeof prompt === 'function' 检测不出「调用即抛」，
+//     而 null 是合法的「取消」结果，不能据此弹备用框（用户按取消不该被再问一次）。
+//
+//   ★ 返回 null 表示取消（和原生 prompt 语义一致，调用处不用改判断逻辑）。
+let _askTextBusy = false;
+
+function askText(title, defaultValue) {
+  const dlg = document.getElementById('ask-text-dialog');
+  const input = document.getElementById('ask-text-input');
+  const label = document.getElementById('ask-text-title');
+  if (!dlg || !input || !label) {
+    // 连 dialog 都没有 —— 抛出去让调用方的 catch 接住，不要静默
+    return Promise.reject(new Error('页面上找不到 ask-text-dialog'));
+  }
+  if (_askTextBusy) return Promise.resolve(null);   // 重复点击不覆盖
+
+  return new Promise(function (resolve, reject) {
+    _askTextBusy = true;
+    label.textContent = title;
+    input.value = (defaultValue == null) ? '' : String(defaultValue);
+    dlg.returnValue = 'cancel';
+
+    function onClose() {
+      _askTextBusy = false;
+      resolve(dlg.returnValue === 'ok' ? input.value : null);
+    }
+    dlg.addEventListener('close', onClose, { once: true });
+
+    try {
+      dlg.showModal();
+      input.focus();
+      input.select();
+    } catch (e) {
+      dlg.removeEventListener('close', onClose);
+      _askTextBusy = false;
+      reject(e);
+    }
+  });
+}
+
+
 // 所有 /api/ 请求自动带 token（token 由服务端嵌在这个页面里）
 const PANEL_TOKEN = '__ORCH_TOKEN__';
 const _origFetch = window.fetch;
@@ -1745,7 +1800,7 @@ async function ctxSelfCheck() {
 
 async function ctxAskMain() {
   if (!_ctxCur) { alert('先点开一个任务'); return; }
-  const ask = prompt(
+  const ask = await askText(
     '你要让它做什么？（会跟历史一起生成一段话，你粘到主对话里就行）', '');
   if (ask === null) return;   // 用户按了取消
   try {
@@ -1810,16 +1865,16 @@ async function ctxContinue() {
   if (!_ctxCur) return;
   // ★ 弹三个输入：新目标 / 验收命令 / 工作目录
   //   SOL 的话：「验收结论绑定具体执行，不能继承旧 verified_pass。」
-  const task = prompt(
+  const task = await askText(
     "在这基础上继续做什么？（这是新任务，历史只作背景）\n\n" +
     "上次的任务：" + _ctxCur);
   if (!task) return;
-  const verify = prompt(
+  const verify = await askText(
     "验收命令（必填 —— 旧任务的 verified_pass 不会继承）\n\n" +
     "例：python D:/checks/verify.py <workdir>\n" +
     '或：["python","<workdir外的检查脚本>","<workdir>"]');
   if (!verify) { alert("必须填验收命令 —— 新任务要重新验收。"); return; }
-  const wd = prompt("工作目录（留空 = 沿用上次的）", "");
+  const wd = await askText("工作目录（留空 = 沿用上次的）", "");
   try {
     const r = await fetch("/api/contexts/continue", {
       method: "POST",
@@ -1860,6 +1915,16 @@ document.addEventListener("DOMContentLoaded", function() {
   if (b) b.addEventListener("click", function() { setTimeout(ctxLoad, 60); });
 });
 </script>
+<dialog id="ask-text-dialog" style="border:1px solid #4c3f7a;border-radius:8px;background:#14101f;color:#d7d3e8;padding:16px;min-width:420px;max-width:80vw">
+  <form method="dialog">
+    <p id="ask-text-title" style="margin:0 0 10px;font-size:13px;white-space:pre-wrap"></p>
+    <input id="ask-text-input" type="text" style="width:100%;box-sizing:border-box;font:13px/1.5 inherit;background:#0d0a14;color:#d7d3e8;border:1px solid #2a2440;border-radius:6px;padding:8px">
+    <p style="text-align:right;margin:12px 0 0">
+      <button value="cancel" class="btn">取消</button>
+      <button value="ok" type="submit" class="btn" style="background:#1e3a2e;border-color:#2f6b4f">确定</button>
+    </p>
+  </form>
+</dialog>
 </body>
 </html>
 '''
