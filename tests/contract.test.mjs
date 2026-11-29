@@ -43,9 +43,12 @@ const REQUIRED_PARAMS = {
   orch_review:   { task: true, test: true, impl: false, aModel: false, bModel: false },
   orch_agent:    { model: true, task: true, workdir: true },
   orch_many:     { task: true, models: true, outRoot: true },
-  orch_models:   { action: true, provider: false, comment: false },
+  // ★ 2026-11-29 改：action 有 enum，DSH 不接受 enum + required 并存（判 ambiguous）
+//   所以 required 从 true 改成 false，「必填」写进 description。
+orch_models:   { action: false, provider: false, comment: false },
   orch_gate:     { artifact: true, purpose: true, model: false },
-  orch_route:    { task: true },
+  // ★ 2026-11-29 改：task 有 enum，同上
+orch_route:    { task: false },
   orch_deliver:  { task: true, workdir: true },
 }
 
