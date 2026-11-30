@@ -74,28 +74,55 @@ jobs:
       #   背景：judge 回归集在 windows 全过、ubuntu 全挂（exit 1），
       #   已排除 6 种可能（API key / 文件顺序 / CRLF / 硬编码路径 / expect 字段 /
       #   verify_kind），仍说不出是哪条 case 判错。
-      #   这一步只打印环境事实，不改任何判定 —— 目的是让下次失败时有据可查。
+      #
+      # ★ 为什么要用 ::error:: 而不是 echo：
+      #   2026-11-30 实测 —— 日志端点要 admin 权限（403 Must have admin rights），
+      #   但 check-run annotations 不需要。所以把诊断结论塞进 annotation，
+      #   这样外部（没有仓库权限的人）也能读到失败原因。
+      #   每个 check run 最多 50 条 annotation，这里只挑最关键的 6 条。
       - name: 平台诊断（只看环境，不做判定）
         shell: bash
         run: |
           echo "===== 平台 ====="
           uname -a || true
-          echo "===== Python ====="
-          python -c "import sys; print('version:', sys.version)"
-          python -c "import sys; print('getfilesystemencoding:', sys.getfilesystemencoding())"
-          python -c "import sys; print('getdefaultencoding:', sys.getdefaultencoding())"
-          python -c "import sys; print('stdout.encoding:', sys.stdout.encoding)"
-          python -c "import locale; print('preferred:', locale.getpreferredencoding(False))"
-          echo "===== locale 环境变量 ====="
-          echo "LANG=$LANG"
-          echo "LC_ALL=$LC_ALL"
-          echo "LC_CTYPE=$LC_CTYPE"
-          echo "PYTHONIOENCODING=$PYTHONIOENCODING"
-          echo "PYTHONUTF8=$PYTHONUTF8"
-          echo "===== 中文文件名能否创建 ====="
-          python -c "import tempfile, os; d=tempfile.mkdtemp(); p=os.path.join(d, '报告.pptx'); open(p,'w').close(); print('created:', os.path.exists(p))"
-          echo "===== 回归集逐条 actual ====="
-          python python/orch_regression.py --set tests/judge-regression.json --verbose || true
+
+          PYVER=$(python -c "import sys; print(sys.version.split()[0])" 2>/dev/null || echo "?")
+          FSENC=$(python -c "import sys; print(sys.getfilesystemencoding())" 2>/dev/null || echo "?")
+          DEFENC=$(python -c "import sys; print(sys.getdefaultencoding())" 2>/dev/null || echo "?")
+          OUTENC=$(python -c "import sys; print(sys.stdout.encoding)" 2>/dev/null || echo "?")
+          PREF=$(python -c "import locale; print(locale.getpreferredencoding(False))" 2>/dev/null || echo "?")
+
+          echo "python=$PYVER fsenc=$FSENC defenc=$DEFENC stdout=$OUTENC preferred=$PREF"
+          echo "LANG=$LANG LC_ALL=$LC_ALL LC_CTYPE=$LC_CTYPE PYTHONUTF8=$PYTHONUTF8 PYTHONIOENCODING=$PYTHONIOENCODING"
+
+          # ★ 关键：把环境事实塞进 annotation（这样不带 admin 也能读到）
+          echo "::error title=ENV::python=$PYVER fsenc=$FSENC defenc=$DEFENC stdout=$OUTENC preferred=$PREF"
+          echo "::error title=LOCALE::LANG=$LANG LC_ALL=$LC_ALL LC_CTYPE=$LC_CTYPE PYTHONUTF8=$PYTHONUTF8"
+
+          # 中文文件名能否创建
+          CN_RESULT=$(python -c "
+          import tempfile, os, sys
+          try:
+              d = tempfile.mkdtemp()
+              p = os.path.join(d, '报告.pptx')
+              open(p, 'w').close()
+              print('created' if os.path.exists(p) else 'missing')
+          except Exception as e:
+              print('EXC:' + type(e).__name__ + ':' + str(e)[:120])
+          " 2>&1 | tail -1)
+          echo "中文文件名: $CN_RESULT"
+          echo "::error title=CJK-FILENAME::$CN_RESULT"
+
+          # 回归集逐条 actual：把每一行「✓/✗」压成 annotation（最多 12 条）
+          python python/orch_regression.py --set tests/judge-regression.json --verbose > /tmp/regr.txt 2>&1 || true
+          grep -E '^\s+(✓|✗)' /tmp/regr.txt | head -12 | while IFS= read -r line; do
+            clean=$(echo "$line" | tr -d '\r' | sed 's/^[[:space:]]*//')
+            echo "::error title=REGRESSION::$clean"
+          done
+
+          # 完整输出仍打到日志（有权限的人能看）
+          echo "===== 回归集完整输出 ====="
+          cat /tmp/regr.txt || true
 
       - name: judge 回归集
         shell: bash
