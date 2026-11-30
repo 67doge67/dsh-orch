@@ -574,31 +574,37 @@ def _guess_provider(model):
 
 def note(tid, text):
     """记一条关键事件（页面会显示最新的几条）。"""
-    d = _read()
-    t = d['tasks'].get(tid)
-    if not t:
-        return False
-    t['notes'].append({'at': _now(), 'text': str(text)[:200]})
-    t['notes'] = t['notes'][-12:]      # 只留最近 12 条
-    return _write(d)
+    # ★ 2026-11-30：加锁。原来是 _read() → 改 → _write() 三步裸奔，
+    #   多进程并发时旧快照会覆盖新写入（notes 丢失，甚至把已 finish 的任务写回来）。
+    #   begin / finish / set_state 都有锁，这三个函数当时漏了。
+    with _file_lock():
+        d = _read()
+        t = d['tasks'].get(tid)
+        if not t:
+            return False
+        t['notes'].append({'at': _now(), 'text': str(text)[:200]})
+        t['notes'] = t['notes'][-12:]      # 只留最近 12 条
+        return _write(d)
 
 
 def set_progress(tid, **kw):
     """更新进度：round / verify / tokens_in / tokens_out"""
-    d = _read()
-    t = d['tasks'].get(tid)
-    if not t:
-        return False
-    p = t.setdefault('progress', {})
-    tok = t.setdefault('tokens', {})
-    for k, v in kw.items():
-        if k in ('round', 'verify'):
-            p[k] = v
-        elif k == 'tokens_in':
-            tok['in'] = v
-        elif k == 'tokens_out':
-            tok['out'] = v
-    return _write(d)
+    # ★ 2026-11-30：加锁。理由同 note()。
+    with _file_lock():
+        d = _read()
+        t = d['tasks'].get(tid)
+        if not t:
+            return False
+        p = t.setdefault('progress', {})
+        tok = t.setdefault('tokens', {})
+        for k, v in kw.items():
+            if k in ('round', 'verify'):
+                p[k] = v
+            elif k == 'tokens_in':
+                tok['in'] = v
+            elif k == 'tokens_out':
+                tok['out'] = v
+        return _write(d)
 
 
 # ============================================================
@@ -856,14 +862,15 @@ def mark_cancel_requested(tid):
     """
     if not tid:
         return False
-    d = _read()
-    t = (d.get('tasks') or {}).get(str(tid))
-    if not isinstance(t, dict):
-        return False        # 任务不在跑（可能刚结束）—— 不算错
-    t['cancel_requested'] = True
-    t['cancel_requested_at'] = _now()
-    _write(d)
-    return True
+    # ★ 2026-11-30：加锁。理由同 note() / set_progress()。
+    with _file_lock():
+        d = _read()
+        t = (d.get('tasks') or {}).get(str(tid))
+        if not isinstance(t, dict):
+            return False        # 任务不在跑（可能刚结束）—— 不算错
+        t['cancel_requested'] = True
+        t['cancel_requested_at'] = _now()
+        return _write(d)
 
 
 def clear_cancel(tid):
