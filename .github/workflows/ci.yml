@@ -119,22 +119,39 @@ jobs:
           #   另外附一条总数统计，这样「10 条里挂几条」一眼能看到。
           python python/orch_regression.py --set tests/judge-regression.json --verbose > /tmp/regr.txt 2>&1 || true
 
-          TOTAL=$(grep -cE '^\s+[✓✗]' /tmp/regr.txt || echo 0)
-          PASS=$(grep -cE '^\s+✓' /tmp/regr.txt || echo 0)
-          FAIL=$(grep -cE '^\s+✗' /tmp/regr.txt || echo 0)
+          # ★ 2026-11-30 修两处：
+          #   ① `grep -c` 无匹配时**自己就输出 0**，但返回 1。
+          #      所以不能再接 `|| echo 0`（会得到两行 0，变量变成 "0\n0"）。
+          #      用 `|| true` 保留它自己输出的那个 0。
+          #   ② 若 grep 真的没输出（比如文件不存在），再用 ${VAR:=0} 兜底。
+          TOTAL=$(grep -cE '^\s+[✓✗]' /tmp/regr.txt || true)
+          PASS=$(grep -cE '^\s+✓' /tmp/regr.txt || true)
+          FAIL=$(grep -cE '^\s+✗' /tmp/regr.txt || true)
+          : "${TOTAL:=0}"
+          : "${PASS:=0}"
+          : "${FAIL:=0}"
           echo "统计: 共 $TOTAL 条, 通过 $PASS, 失败 $FAIL"
           echo "::error title=REGRESSION-SUMMARY::共 $TOTAL 条 / 通过 $PASS / 失败 $FAIL"
 
           # 失败的那几条，连它下面的「实际/期望」一起带走
+          # ★ 2026-11-30 修：原来写 `[ -z "$clean" ] && continue`，
+          #   在 `set -e -o pipefail` 下，clean 非空时整条语句返回 1 → 步骤失败。
+          #   （本地用不带 -e 的 bash 跑不出来，所以第一次没发现。）
+          #   改成显式 if，并且整段用 `|| true` 兜底 —— 诊断步骤永远不该让 CI 变红。
           grep -A2 -E '^\s+✗' /tmp/regr.txt | head -40 | while IFS= read -r line; do
             clean=$(echo "$line" | tr -d '\r' | sed 's/^[[:space:]]*//')
-            [ -z "$clean" ] && continue
-            echo "::error title=REGRESSION-FAIL::$clean"
-          done
+            if [ -n "$clean" ]; then
+              echo "::error title=REGRESSION-FAIL::$clean"
+            fi
+          done || true
 
           # 完整输出仍打到日志（有权限的人能看）
           echo "===== 回归集完整输出 ====="
           cat /tmp/regr.txt || true
+
+          # ★ 诊断步骤的退出码必须是 0：它是「取证」，不是「判定」。
+          #   任何一项诊断失败都不应该让 CI 变红，否则会把「真问题」和「诊断脚本自身问题」混在一起。
+          true
 
       - name: judge 回归集
         shell: bash
