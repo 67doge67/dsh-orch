@@ -113,11 +113,23 @@ jobs:
           echo "中文文件名: $CN_RESULT"
           echo "::error title=CJK-FILENAME::$CN_RESULT"
 
-          # 回归集逐条 actual：把每一行「✓/✗」压成 annotation（最多 12 条）
+          # 回归集：只把「失败的那几条」塞进 annotation
+          # ★ 2026-11-30 第一版用 head -12，结果 7 条成功的把配额占满了，
+          #   失败的 case 反而挤不进去。改成只挑 ✗。
+          #   另外附一条总数统计，这样「10 条里挂几条」一眼能看到。
           python python/orch_regression.py --set tests/judge-regression.json --verbose > /tmp/regr.txt 2>&1 || true
-          grep -E '^\s+(✓|✗)' /tmp/regr.txt | head -12 | while IFS= read -r line; do
+
+          TOTAL=$(grep -cE '^\s+[✓✗]' /tmp/regr.txt || echo 0)
+          PASS=$(grep -cE '^\s+✓' /tmp/regr.txt || echo 0)
+          FAIL=$(grep -cE '^\s+✗' /tmp/regr.txt || echo 0)
+          echo "统计: 共 $TOTAL 条, 通过 $PASS, 失败 $FAIL"
+          echo "::error title=REGRESSION-SUMMARY::共 $TOTAL 条 / 通过 $PASS / 失败 $FAIL"
+
+          # 失败的那几条，连它下面的「实际/期望」一起带走
+          grep -A2 -E '^\s+✗' /tmp/regr.txt | head -40 | while IFS= read -r line; do
             clean=$(echo "$line" | tr -d '\r' | sed 's/^[[:space:]]*//')
-            echo "::error title=REGRESSION::$clean"
+            [ -z "$clean" ] && continue
+            echo "::error title=REGRESSION-FAIL::$clean"
           done
 
           # 完整输出仍打到日志（有权限的人能看）
