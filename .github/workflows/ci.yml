@@ -70,6 +70,33 @@ jobs:
         run: python -m compileall -q python
 
       # ---------- ④ 每个脚本能 --help（真跑，不是只看语法） ----------
+      # ★ 2026-11-30 加：平台诊断
+      #   背景：judge 回归集在 windows 全过、ubuntu 全挂（exit 1），
+      #   已排除 6 种可能（API key / 文件顺序 / CRLF / 硬编码路径 / expect 字段 /
+      #   verify_kind），仍说不出是哪条 case 判错。
+      #   这一步只打印环境事实，不改任何判定 —— 目的是让下次失败时有据可查。
+      - name: 平台诊断（只看环境，不做判定）
+        shell: bash
+        run: |
+          echo "===== 平台 ====="
+          uname -a || true
+          echo "===== Python ====="
+          python -c "import sys; print('version:', sys.version)"
+          python -c "import sys; print('getfilesystemencoding:', sys.getfilesystemencoding())"
+          python -c "import sys; print('getdefaultencoding:', sys.getdefaultencoding())"
+          python -c "import sys; print('stdout.encoding:', sys.stdout.encoding)"
+          python -c "import locale; print('preferred:', locale.getpreferredencoding(False))"
+          echo "===== locale 环境变量 ====="
+          echo "LANG=$LANG"
+          echo "LC_ALL=$LC_ALL"
+          echo "LC_CTYPE=$LC_CTYPE"
+          echo "PYTHONIOENCODING=$PYTHONIOENCODING"
+          echo "PYTHONUTF8=$PYTHONUTF8"
+          echo "===== 中文文件名能否创建 ====="
+          python -c "import tempfile, os; d=tempfile.mkdtemp(); p=os.path.join(d, '报告.pptx'); open(p,'w').close(); print('created:', os.path.exists(p))"
+          echo "===== 回归集逐条 actual ====="
+          python python/orch_regression.py --set tests/judge-regression.json --verbose || true
+
       - name: judge 回归集
         shell: bash
         # 2026-11-28 删掉 `working-directory: packages/dsh-orch`：仓库根就是包根，没有这个子目录 → cd 直接失败
