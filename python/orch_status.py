@@ -38,12 +38,14 @@
 """
 import contextlib
 import os
+import sys          # ★ 2026-11-30：顶层补上。L731 用了 sys.stderr.write，
+                    #   而原来三处 import sys 全是局部（L481/L778）或只在 __main__（L904），
+                    #   导致以库方式 import 时 finish() 收到未知 status 会抛 NameError，
+                    #   任务卡在 tasks 里永远显示运行中。已用 repro 脚本复现证实。
 import time
 import uuid
 import io
 import json
-import os
-import uuid
 
 sys_path_hint = None  # 占位，避免 import 时报错
 
