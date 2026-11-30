@@ -210,11 +210,26 @@ def guess_task_class(task, ext_count, keywords):
         # 先找代码文件
         code_hits = [(e, n) for e, n in ext_count.items() if e in CODE_EXTS]
         if code_hits:
-            top_ext = sorted(code_hits, key=lambda x: -x[1])[0][0]
+            # ★ 2026-11-30：加扩展名升序作第二排序键，保证结果确定
+            top_ext = sorted(code_hits, key=lambda x: (-x[1], x[0]))[0][0]
             return 'code_write', 'file_ext:%s(code_priority)' % top_ext
 
-        # 没有代码文件 → 按文件数最多
-        top_ext = sorted(ext_count.items(), key=lambda x: -x[1])[0][0]
+        # 没有代码文件 → 按文件数最多；数量相同时按扩展名字母序
+        #
+        # ★ 2026-11-30 修（真正的 bug，不是测试写错）：
+        #   原来是 `sorted(ext_count.items(), key=lambda x: -x[1])[0][0]`。
+        #   Python 的 sorted 是稳定排序，key 相同时保持**输入顺序**，
+        #   而输入顺序来自 ext_count 的插入顺序，
+        #   插入顺序又来自 os.walk 的遍历顺序 —— 那是**跨平台不确定的**。
+        #
+        #   实证（multi-file-doc 用例，fixture 是 a.pptx + b.xlsx 各 1 个）：
+        #     os.walk 先给 a.pptx → {'.pptx':1, '.xlsx':1} → doc_edit
+        #     os.walk 先给 b.xlsx → {'.xlsx':1, '.pptx':1} → data_edit
+        #   于是同一份代码在本机判 doc_edit、在 ubuntu 判 data_edit。
+        #   回归集在 windows 全过、ubuntu 挂 1 条，根因就是这里。
+        #
+        #   修法：数量降序，数量相同则扩展名字母序 —— 结果与遍历顺序无关。
+        top_ext = sorted(ext_count.items(), key=lambda x: (-x[1], x[0]))[0][0]
         cls = EXT_TO_CLASS.get(top_ext)
         if cls:
             return cls, 'file_ext:%s' % top_ext
