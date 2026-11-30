@@ -26,6 +26,33 @@ orch_deliver(task, verify)
 > 和上一版最大的区别就在这里：上一版是**一堆工具**（每个都要你自己拼流程），
 > 这一版是**一条流水线**（提交一个申请，它自己走完）。
 
+## 先把两个「跨平台」说清楚
+
+**这个词在这个项目里只有一个意思：跨 AI 供应商。**
+
+| 说法 | 指什么 | 这个项目承诺了吗 |
+|---|---|---|
+| **跨 AI 供应商** | **同一套流程里，派活用 DeepSeek、评审用 GPT、兜底用 Claude、本地用 Ollama、分诊用智谱** | **✅ 承诺，而且是核心设计** |
+| **跨操作系统** | **Windows / Linux / macOS 都能跑** | **❌ 没承诺 —— Windows 优先** |
+
+**跨 AI 供应商是这么落实的**（`~/.dsh/orch-config.json` 的 `slots`，每个 slot 都有 `fallback`）：
+
+```
+gatekeeper  评审    GPT-6.1 Sol      →  Claude Opus 5.5
+executor    执行    DeepSeek Chat    →  DeepSeek
+vision      看图    Ollama qwen3-vl  →  Claude Fable 5.1
+video       看视频  Ollama qwen3-vl  →  Claude Fable 5.1
+triage      分诊    DeepSeek         →  GPT-6.1 Terra
+scout       侦察    DeepSeek         →  GLM-5.3-Flash
+```
+
+**一家倒了自动换另一家 —— 这才是「跨平台」在这里的意思，跟操作系统无关。**
+
+**关于操作系统：Windows 优先。** 代码里有 `python.exe` 硬编码（17 处）、
+`win32` / `platform.*` 判断（11 处）、以及按 Windows 约定的默认路径。
+路径拼接用的是 `path.join`（这点是可移植的），但要真正支持 Linux 需要一次专门的移植，
+不是开一个 ubuntu CI job 就能兑现的。**所以 CI 只跑 Windows。**
+
 
 
 

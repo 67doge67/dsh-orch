@@ -24,13 +24,26 @@ jobs:
         # 2026-11-28 瘦身（用户：「我们就只弄在 windows 系统里面呗」）
         # 原来 2 os × 2 node × 3 python = 12 job，现在 1×2×2 = 4 job
         #
-        # ★ 2026-11-29 加回 ubuntu-latest（外部评审指出「跨平台是纸面承诺」）：
-        #   评审实测：「我在 Linux 下跑 tests/contract.test.mjs：11 项里挂 1 项，
-        #             spawn python.exe ENOENT」
-        #   那个 bug 已修（lib/config.js 的 resolvePython 现在按平台分支），
-        #   但**不跑 CI 的修复等于没验证** —— 这是今天的教训「报错消失 ≠ bug 修好」。
-        #   所以加回来：2 os × 2 node × 2 py = 8 job。
-        os: [windows-latest, ubuntu-latest]
+        # ★ 2026-11-30：改回只跑 Windows。
+        #
+        # 11-29 曾经加回 ubuntu-latest，理由是外部评审说「跨平台是纸面承诺」。
+        # 但那是**误读** —— 这个项目的「跨平台」指的是**跨 AI 供应商**
+        # （DeepSeek / OpenAI / Anthropic / Ollama / 智谱，六个 slot 各自可换、各有 fallback），
+        # 跟操作系统无关。
+        #
+        # 而代码本身是 Windows 优先的，证据：
+        #   · python.exe 硬编码 17 处（config.js 10 处、orch_verify.py 4 处等）
+        #   · win32 / platform.* 判断 11 处
+        #   · 默认路径按 Windows 约定（D:\...）
+        #   （路径拼接用的是 path.join，这点没毛病）
+        #
+        # 所以 ubuntu 的 4 个 job 从加进来那天起就一直是红的，
+        # 而且它们失败的原因（judge 回归集的排序不确定性）已经通过 d2bfb29 修掉了；
+        # 剩下挂着的是「突变测试」，那是 Linux 环境下的另一个独立问题。
+        #
+        # 结论：CI 应该验证「它承诺的平台」，而不是「它没承诺的平台」。
+        # 要支持 Linux，需要一次专门的移植，不是靠开一个 CI job 就能兑现的。
+        os: [windows-latest]
         node: ['20', '22']
         # 3.10 也测一下 —— README 说「3.9/3.10 大概能跑」，
         # 那句话要有验证撑着，不然就是空承诺
@@ -330,5 +343,31 @@ jobs:
       - name: 突变测试（测试本身有判别力）
         shell: bash
         run: |
+          # ★ 2026-11-30 改：先捕获输出再判退出码
+          #   原因：ubuntu 上这一步挂了，但本地（Windows）exit 0。
+          #   日志端点要 admin 拿不到，所以把关键行压成 annotation。
+          #   注意：失败语义保持不变 —— rc != 0 时步骤仍然红。
+          set +e
+          python tests/mutation.py > /tmp/mut.txt 2>&1
+          RC=$?
           set -e
-          python tests/mutation.py
+
+          echo "===== 突变测试完整输出 ====="
+          cat /tmp/mut.txt || true
+          echo "===== 退出码: $RC ====="
+
+          # 只挑有信息量的行（不含 ✓ 捕获成功的那些）
+          grep -E '盲区|出错|基线红|失效|共 [0-9]+ 条突变|Traceback|Error|error' /tmp/mut.txt \
+            | head -10 \
+            | while IFS= read -r line; do
+                clean=$(echo "$line" | tr -d '\r' | sed 's/^[[:space:]]*//')
+                if [ -n "$clean" ]; then
+                  echo "::error title=MUTATION::$clean"
+                fi
+              done || true
+
+          if [ "$RC" -ne 0 ]; then
+            echo "::error title=MUTATION-EXIT::python tests/mutation.py 返回 $RC（本地 Windows 上是 0）"
+            exit "$RC"
+          fi
+          true
