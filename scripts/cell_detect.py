@@ -44,6 +44,35 @@ def find_ffmpeg():
     return 'ffmpeg'
 
 
+def find_ffprobe():
+    """找 ffprobe。
+
+    ★ 2026-12-01：原来写的是 find_ffmpeg().replace('ffmpeg', 'ffprobe')，
+      但路径是 ...\\tools\\ffmpeg\\bin\\ffmpeg.exe —— 里面有两个 "ffmpeg"
+      （目录名 + 文件名），str.replace 默认只换第一个，结果拼成
+      ...\\tools\\ffprobe\\bin\\ffmpeg.exe，那个路径不存在，于是"时长未知"。
+      现在改成只换文件名部分。
+    """
+    ff = find_ffmpeg()
+    if ff == 'ffmpeg':
+        return 'ffprobe'
+    d = os.path.dirname(ff)
+    name = 'ffprobe.exe' if os.name == 'nt' else 'ffprobe'
+    cand = os.path.join(d, name)
+    return cand if os.path.exists(cand) else 'ffprobe'
+
+
+def probe_duration(video):
+    """读时长（秒）；读不到返回 None。"""
+    try:
+        r = subprocess.run([find_ffprobe(), '-v', 'error', '-show_entries',
+                            'format=duration', '-of', 'csv=p=0', video],
+                           capture_output=True, timeout=60)
+        return float(r.stdout.decode('utf-8', 'replace').strip())
+    except Exception:
+        return None
+
+
 def detect(video, threshold):
     ff = find_ffmpeg()
     cmd = [ff, '-hide_banner', '-nostats', '-i', video,
@@ -68,15 +97,7 @@ def main():
         return 1
 
     # 时长
-    dur = None
-    try:
-        probe = find_ffmpeg().replace('ffmpeg', 'ffprobe')
-        r = subprocess.run([probe, '-v', 'error', '-show_entries',
-                            'format=duration', '-of', 'csv=p=0', args.video],
-                           capture_output=True, timeout=60)
-        dur = float(r.stdout.decode('utf-8', 'replace').strip())
-    except Exception:
-        pass
+    dur = probe_duration(args.video)
 
     cuts = detect(args.video, args.threshold)
     # 边界：开头和结尾各补一个

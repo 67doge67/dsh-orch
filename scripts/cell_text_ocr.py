@@ -28,6 +28,11 @@ import tempfile
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 FFMPEG = r'C:\Users\10069\.dsh\tools\ffmpeg\bin\ffmpeg.exe'
+# ★ 2026-12-01：别用 FFMPEG.replace('ffmpeg','ffprobe') ——
+#   路径 ...\tools\ffmpeg\bin\ffmpeg.exe 里有两个 "ffmpeg"，
+#   str.replace 只换第一个会拼出不存在的路径。只换文件名。
+FFPROBE = os.path.join(os.path.dirname(FFMPEG),
+                       'ffprobe.exe' if os.name == 'nt' else 'ffprobe')
 DEFAULT_DROP = ['bilibili', '哔哩哔哩', '播放', '弹幕', '订阅', '关注',
                 'AA', 'HD', 'P1', 'P2']
 
@@ -94,13 +99,16 @@ def main():
         # 时长
         dur = 300.0
         try:
-            probe = FFMPEG.replace('ffmpeg', 'ffprobe')
-            r = subprocess.run([probe, '-v', 'error', '-show_entries',
+            r = subprocess.run([FFPROBE, '-v', 'error', '-show_entries',
                                 'format=duration', '-of', 'csv=p=0', args.video],
                                capture_output=True, timeout=60)
-            dur = float(r.stdout.decode('utf-8', 'replace').strip())
-        except Exception:
-            print('读不到时长，按 300 秒处理')
+            value = float(r.stdout.decode('utf-8', 'replace').strip())
+            if value > 0:
+                dur = value
+            else:
+                print('时长读出来是 %s，按 300 秒处理' % value)
+        except Exception as e:
+            print('读不到时长（%s），按 300 秒处理' % str(e)[:60])
         times = [round(x, 2) for x in frange(0, dur, args.step)]
         print('时长 %.1fs，每 %.1fs 抽一帧 → %d 帧' % (dur, args.step, len(times)))
 
