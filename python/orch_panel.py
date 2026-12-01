@@ -257,6 +257,92 @@ def _is_stale():
     return (_BOOT_FP != cur, _BOOT_FP, cur)
 
 
+# ---------------------------------------------------------------------------
+# ★ 2026-12-01：stale 时自愈（府主说「让它变得可靠一些」）
+#
+# 原来的行为：检测到源码变了 → 503「请手动跑 restart_panel.py」
+# 问题：没人会记得跑。面板就一直「没了」，只显示一行错误，
+#       而 restart_panel.py 注释里自己写着「今天踩了 4 次同一个坑」。
+#
+# 现在的行为：检测到 stale → 自己重启一次 → 告诉前端等几秒刷新。
+#
+# 三条防呆（不这样做会变成新故障）：
+#   1. 冷却 60 秒：重启失败（端口被占/脚本坏了）时不会无限循环
+#   2. 延迟 1.5 秒再动手：restart_panel.py 会先杀掉本进程，
+#      不延迟的话这条 503 还没发出去连接就被自己掐断了
+#   3. detached：新进程不跟着本进程一起死
+# ---------------------------------------------------------------------------
+_AUTORESTART_STATE = os.path.join(os.path.expanduser('~'), '.dsh',
+                                  'orch-panel-autorestart.json')
+_AUTORESTART_COOLDOWN = 60.0
+_autorestart_lock = threading.Lock()
+
+
+def _try_autorestart(boot_fp, cur_fp):
+    """stale 时重启面板一次。返回 (did, 给前端看的一句话)。"""
+    import subprocess
+    now = time.time()
+    with _autorestart_lock:
+        last, n = 0.0, 0
+        try:
+            with io.open(_AUTORESTART_STATE, encoding='utf-8') as f:
+                st = json.load(f)
+            last = float(st.get('at') or 0)
+            n = int(st.get('count') or 0)
+        except Exception:
+            pass
+        waited = now - last
+        if last and waited < _AUTORESTART_COOLDOWN:
+            return False, ('冷却中（%.0f 秒前刚自愈过一次，再等 %.0f 秒）'
+                           % (waited, _AUTORESTART_COOLDOWN - waited))
+        try:
+            os.makedirs(os.path.dirname(_AUTORESTART_STATE), exist_ok=True)
+            with io.open(_AUTORESTART_STATE, 'w', encoding='utf-8') as f:
+                json.dump({'at': now, 'count': n + 1, 'boot_fp': boot_fp,
+                           'current_fp': cur_fp, 'pid': os.getpid()},
+                          f, ensure_ascii=False)
+        except Exception:
+            pass
+
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          'restart_panel.py')
+    if not os.path.exists(script):
+        return False, 'restart_panel.py 不存在，只能手动重启'
+    # 延迟 1.5 秒：让这条 503 先写完，再让 restart_panel 杀掉本进程
+    code = ('import sys, time, subprocess\n'
+            'time.sleep(1.5)\n'
+            'subprocess.call([sys.executable, %r],\n'
+            '                stdout=subprocess.DEVNULL,\n'
+            '                stderr=subprocess.DEVNULL)\n' % script)
+    try:
+        flags = 0
+        for _nm in ('CREATE_NO_WINDOW', 'DETACHED_PROCESS',
+                    'CREATE_NEW_PROCESS_GROUP'):
+            flags |= getattr(subprocess, _nm, 0)
+        subprocess.Popen([sys.executable, '-c', code],
+                         stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL,
+                         creationflags=flags, close_fds=True)
+        return True, '已在后台自动重启，约 5-15 秒后刷新页面即可'
+    except Exception as e:
+        return False, '启动重启失败: %s' % str(e)[:80]
+
+
+def _stale_reply(handler, boot_fp, cur_fp):
+    """两处 stale 检查共用的回应：先自愈，自愈不了才让人动手。"""
+    did, note = _try_autorestart(boot_fp, cur_fp)
+    handler._json({
+        'ok': False,
+        'stale': True,
+        'auto_restart': did,
+        'error': ('源码已改动 → ' + note) if did else (
+            '源码已改动，面板还是旧进程。' + note +
+            ' 手动重启：python python/restart_panel.py'),
+        'boot_fp': boot_fp,
+        'current_fp': cur_fp,
+    }, 503)
+
+
 def _load_or_make_token():
     """读已有 token；没有就生成一个。每次启动都用同一个（不用每次刷新页面）。"""
     import secrets
@@ -538,14 +624,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.path.startswith('/ping'):
             _st, _bf, _cf = _is_stale()
             if _st:
-                self._json({
-                    'ok': False,
-                    'stale': True,
-                    'error': '源码已改动，但面板还是旧进程。请重启：'
-                             'python python/restart_panel.py',
-                    'boot_fp': _bf,
-                    'current_fp': _cf,
-                }, 503)
+                # ★ 2026-12-01：不再一律喊人，先自己重启一次
+                _stale_reply(self, _bf, _cf)
                 return
         stale_post_done = True
         if not self._origin_ok():
@@ -1336,14 +1416,8 @@ class Handler(BaseHTTPRequestHandler):
                 and not self.path.startswith(('/ping', '/panel-version'))):
             _st, _bf, _cf = _is_stale()
             if _st:
-                self._json({
-                    'ok': False,
-                    'stale': True,
-                    'error': '源码已改动，但面板还是旧进程。请重启：'
-                             'python python/restart_panel.py',
-                    'boot_fp': _bf,
-                    'current_fp': _cf,
-                }, 503)
+                # ★ 2026-12-01：先自愈，重启不了才让人动手
+                _stale_reply(self, _bf, _cf)
                 return
         stale_check_done = True
         if self.path.startswith('/request/'):
